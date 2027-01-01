@@ -117,6 +117,7 @@ async function takeShare() {
   items = [];
   addItems(shared);
   showPage("home");
+  $("items").scrollTop = 0;
 }
 
 $("pick-files").addEventListener("click", () => addPaths(() => invoke("pick_files")));

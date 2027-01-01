@@ -395,3 +395,30 @@ fn intels_real_file_is_understood() {
     assert_eq!((firmware.lmac.len(), firmware.umac.len(), firmware.paging.len()), (14, 15, 20));
     Radio::start(Shared::default(), memory(2048), &firmware).unwrap();
 }
+
+#[test]
+fn memory_is_enough_only_with_long_unbroken_pieces() {
+    use mdrop_iwx::dma::choose;
+    let singles = |count: usize| (0..count).map(|i| (1_000_000 + i * 2, 1));
+    assert!(choose(singles(100_000).collect()).is_none(), "only loose pages");
+    let mixed: Vec<_> = (0..60).map(|i| (i * 100, 16)).chain(singles(5000)).collect();
+    let chosen = choose(mixed).expect("60 long pieces and plenty of loose pages");
+    let pages: usize = chosen.iter().map(|(_, length)| length).sum();
+    assert!((2048..2100).contains(&pages), "keeps only what is needed, not {pages}");
+
+    // The choice must be enough for a real start.
+    const LENGTH: usize = 8;
+    let barely: Vec<_> = (0..2).map(|i| (i * 100, 16)).chain((0..52).map(|i| (1000 + i * 100, LENGTH))).chain(singles(5000)).collect();
+    let runs = choose(barely).unwrap();
+    let pool = runs
+        .iter()
+        .map(|(_, length)| {
+            let layout = std::alloc::Layout::from_size_align(length * PAGE, PAGE).unwrap();
+            let at = unsafe { std::alloc::alloc(layout) };
+            Run { at, physical: at as u64, bytes: length * PAGE }
+        })
+        .collect();
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/downloads/firmware/iwlwifi-QuZ-a0-hr-b0-77.ucode");
+    let firmware = Firmware::parse(&std::fs::read(file).unwrap_or_else(|_| firmware_file())).unwrap();
+    Radio::start(Shared::default(), unsafe { Pool::new(pool) }, &firmware).unwrap();
+}

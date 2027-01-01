@@ -1,7 +1,8 @@
 //! Mdrop's driver, and memory locked for the card.
 
-use crate::dma::{contiguous, Pool, Run};
+use crate::dma::{choose, contiguous, Pool, Run};
 use crate::regs::{Op, Registers};
+use std::collections::HashSet;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::core::{GUID, PCWSTR};
@@ -18,6 +19,7 @@ use windows::Win32::System::Memory::{
     AllocateUserPhysicalPages, FreeUserPhysicalPages, MapUserPhysicalPages, VirtualAlloc, MEM_RESERVE, PAGE_READWRITE,
     VIRTUAL_ALLOCATION_TYPE,
 };
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::System::IO::DeviceIoControl;
 
@@ -35,10 +37,8 @@ const VERSION: u32 = 1;
 
 const PAGE: usize = 4096;
 const MEM_PHYSICAL: VIRTUAL_ALLOCATION_TYPE = VIRTUAL_ALLOCATION_TYPE(0x0040_0000);
-/// Enough for every ring, buffer and firmware image.
-const NEEDED: usize = 8 << 20;
-/// The longest piece that must be contiguous: one ring of descriptors.
-const LONGEST: usize = 64 << 10;
+/// How much memory to look through at a time.
+const STEP: usize = 64 << 20;
 
 pub struct Card(OwnedHandle);
 
@@ -96,18 +96,61 @@ impl Registers for Card {
 
 /// Locks memory for the card. It stays locked until the program ends, and by
 /// then the driver has already stopped the card.
+///
+/// The card needs unbroken pieces, but Windows gives out scattered pages. So
+/// this looks through more and more memory, then gives the rest back.
 pub fn lock_memory() -> io::Result<Pool> {
     allow_locking()?;
-    // Memory is often in small pieces, so ask for more until enough is usable.
-    let mut last = io::Error::from(io::ErrorKind::OutOfMemory);
-    for megabytes in [16, 32, 64, 128] {
-        match lock(megabytes << 20) {
-            Ok(Some(pool)) => return Ok(pool),
-            Ok(None) => {}
-            Err(e) => last = e,
+    let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    unsafe { GlobalMemoryStatusEx(&mut status)? };
+    let free = status.ullAvailPhys as usize;
+    // What Windows keeps, whatever happens.
+    let limit = free.saturating_sub((free / 4).max(1 << 30)) / PAGE;
+
+    let mut pages = Vec::new();
+    let mut failure = None;
+    let chosen = loop {
+        match more_pages(STEP / PAGE) {
+            Ok(new) if !new.is_empty() => pages.extend(new),
+            Ok(_) => break None,
+            Err(e) => {
+                failure = Some(e);
+                break None;
+            }
         }
+        if let Some(chosen) = choose(contiguous(&mut pages)) {
+            break Some(chosen);
+        }
+        if pages.len() + STEP / PAGE > limit {
+            break None;
+        }
+    };
+    let looked = (pages.len() * PAGE) >> 20;
+    let kept: HashSet<usize> = chosen.iter().flatten().flat_map(|(first, length)| *first..first + length).collect();
+    pages.retain(|page| !kept.contains(page));
+    give_back(&pages)?;
+    let Some(runs) = chosen else {
+        return Err(failure.unwrap_or_else(|| {
+            io::Error::other(format!("no unbroken memory for the card in {looked} MB; closing programs may help"))
+        }));
+    };
+    map(&runs)
+}
+
+fn more_pages(count: usize) -> io::Result<Vec<usize>> {
+    let mut given = count;
+    let mut pages = vec![0; count];
+    unsafe { AllocateUserPhysicalPages(GetCurrentProcess(), &mut given, pages.as_mut_ptr())? };
+    pages.truncate(given);
+    Ok(pages)
+}
+
+fn give_back(pages: &[usize]) -> io::Result<()> {
+    if !pages.is_empty() {
+        let mut count = pages.len();
+        unsafe { FreeUserPhysicalPages(GetCurrentProcess(), &mut count, pages.as_ptr())? };
     }
-    Err(last)
+    Ok(())
 }
 
 fn allow_locking() -> io::Result<()> {
@@ -126,44 +169,13 @@ fn allow_locking() -> io::Result<()> {
     Ok(())
 }
 
-fn lock(bytes: usize) -> io::Result<Option<Pool>> {
-    let process = unsafe { GetCurrentProcess() };
-    let mut count = bytes / PAGE;
-    let mut pages = vec![0usize; count];
-    unsafe { AllocateUserPhysicalPages(process, &mut count, pages.as_mut_ptr())? };
-    pages.truncate(count);
-
-    let mut runs = contiguous(&mut pages);
-    runs.sort_by_key(|(_, length)| std::cmp::Reverse(*length));
-    let mut kept = 0;
-    runs.retain(|(_, length)| {
-        let keep = kept < NEEDED / PAGE;
-        if keep {
-            kept += length;
-        }
-        keep
-    });
-    // Two rings, and the firmware's 32 KiB images.
-    let long = |bytes: usize| runs.iter().map(|(_, length)| length / (bytes / PAGE)).sum::<usize>();
-    let enough = kept >= NEEDED / PAGE && long(LONGEST) >= 4 && long(32 << 10) >= 72;
-    let mut wanted: Vec<usize> = Vec::new();
-    if enough {
-        wanted.extend(runs.iter().flat_map(|(first, length)| *first..first + length));
-    }
-    let unused: Vec<usize> = pages.iter().copied().filter(|p| !in_runs(&runs, *p) || !enough).collect();
-    let mut unused_count = unused.len();
-    if unused_count > 0 {
-        unsafe { FreeUserPhysicalPages(process, &mut unused_count, unused.as_ptr())? };
-    }
-    if !enough {
-        return Ok(None);
-    }
-
-    let window = unsafe { VirtualAlloc(None, wanted.len() * PAGE, MEM_RESERVE | MEM_PHYSICAL, PAGE_READWRITE) };
+fn map(runs: &[(usize, usize)]) -> io::Result<Pool> {
+    let pages: Vec<usize> = runs.iter().flat_map(|(first, length)| *first..first + length).collect();
+    let window = unsafe { VirtualAlloc(None, pages.len() * PAGE, MEM_RESERVE | MEM_PHYSICAL, PAGE_READWRITE) };
     if window.is_null() {
         return Err(io::Error::last_os_error());
     }
-    unsafe { MapUserPhysicalPages(window, Some(&wanted))? };
+    unsafe { MapUserPhysicalPages(window, Some(&pages))? };
     let mut at = window.cast::<u8>();
     let pieces = runs
         .iter()
@@ -173,9 +185,5 @@ fn lock(bytes: usize) -> io::Result<Option<Pool>> {
             piece
         })
         .collect();
-    Ok(Some(unsafe { Pool::new(pieces) }))
-}
-
-fn in_runs(runs: &[(usize, usize)], page: usize) -> bool {
-    runs.iter().any(|(first, length)| (*first..first + length).contains(&page))
+    Ok(unsafe { Pool::new(pieces) })
 }

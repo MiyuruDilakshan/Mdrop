@@ -1,5 +1,6 @@
 //! Tests the radio: what it hears on AirDrop's channels, and whether it can send.
 //! Usage: mdrop-radio [seconds per channel]
+//!        mdrop-radio memory    only checks that there is memory for the card
 //!
 //! Needs Mdrop's driver on the card, and the right to lock memory (SYSTEM has
 //! it). Apple's wireless frames are saved to awdl.pcap. Nothing else is saved.
@@ -26,6 +27,12 @@ fn main() {
 }
 
 fn run() -> Result<(), Failure> {
+    if std::env::args().nth(1).as_deref() == Some("memory") {
+        let started = Instant::now();
+        lock_memory()?;
+        println!("Memory for the card is available, found in {} ms", started.elapsed().as_millis());
+        return Ok(());
+    }
     let seconds = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(10).clamp(1, 60);
     let firmware = std::env::current_exe()?.with_file_name("iwlwifi-QuZ-a0-hr-b0-77.ucode");
     let firmware = Firmware::parse(&std::fs::read(firmware)?)?;

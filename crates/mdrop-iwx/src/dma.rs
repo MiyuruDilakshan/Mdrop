@@ -117,3 +117,21 @@ pub fn contiguous(pages: &mut [usize]) -> Vec<(usize, usize)> {
     }
     runs
 }
+
+/// Picks enough of the given runs of pages for the radio, longest first, or
+/// `None` if they are too broken up.
+pub fn choose(mut runs: Vec<(usize, usize)>) -> Option<Vec<(usize, usize)>> {
+    const NEEDED: usize = (8 << 20) / 4096;
+    // Two descriptor rings, and the firmware's images.
+    const RING: usize = (64 << 10) / 4096;
+    const IMAGE: usize = (32 << 10) / 4096;
+    runs.sort_by_key(|(_, length)| std::cmp::Reverse(*length));
+    let mut pages = 0;
+    runs.retain(|(_, length)| {
+        let keep = pages < NEEDED;
+        pages += if keep { *length } else { 0 };
+        keep
+    });
+    let pieces = |size: usize| runs.iter().map(|(_, length)| length / size).sum::<usize>();
+    (pages >= NEEDED && pieces(RING) >= 2 && pieces(IMAGE) >= 2 * (RING / IMAGE) + 52).then_some(runs)
+}

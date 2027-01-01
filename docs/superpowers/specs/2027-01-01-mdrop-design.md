@@ -54,9 +54,19 @@ Allowed as source material, with their notices kept in `THIRD_PARTY_NOTICES.md`:
 - Published AWDL and AirDrop research papers, and our own packet captures.
 
 Not allowed: code from OWL, OpenDrop, nekodrop or any other GPL project.
-nekodrop's documentation and some of its source were read while this project was
-being scoped, before the decision to write our own code. Nothing from it is
-copied here, and it must not be consulted during implementation.
+The owner later asked us to learn from how nekodrop does this. We read its
+documentation for the approach and for facts about the hardware, and write our own
+code from the sources above. No nekodrop code is copied or translated.
+
+What its documentation taught us:
+
+- A small UMDF driver that only passes register access through is enough. No kernel
+  driver, test signing or Secure Boot change is needed.
+- DMA memory can come from locked physical pages (Windows' AWE functions), which
+  needs a right that only a service running as SYSTEM should have.
+- Receive works by polling memory; interrupts are not required.
+- The card must be told to stop DMA before those pages are freed, also after a crash.
+- An AX201 reached over 40 MB/s with this design, so our speed target is realistic.
 
 Intel firmware is not stored in this repository. Setup downloads it, checks its
 SHA-256, and keeps Intel's licence beside it.
@@ -94,7 +104,7 @@ Explorer menu (mdrop_shell.dll) --share list--> Mdrop app (user)
 | `crates/mdrop-awdl` | AWDL frames, timing, election, peers | Rust |
 | `crates/mdrop-iwx` | AX201 firmware, queues, receive, transmit | Rust |
 | `crates/mdrop-service` | Takes and returns the card, recovers after crashes | Rust |
-| `driver` | Gives the service access to the card's registers and interrupts | Smallest possible driver; C if Rust driver tooling is not usable |
+| `driver` | Passes register access to the service, and stops the card if the service dies | C, UMDF 2 |
 
 Tauri is used because it is MIT/Apache licensed, has tray, autostart and single
 instance support, and uses the WebView2 runtime already in Windows 11.

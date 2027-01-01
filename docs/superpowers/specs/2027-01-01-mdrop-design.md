@@ -170,3 +170,25 @@ Stages 2 to 5 need the owner's iPhone nearby and interrupt the PC's Wi-Fi.
 ## Left to the builder
 
 Crate versions, internal module layout, visual details, and log format.
+
+## Staying online (added 2027-01-01)
+
+The owner does not want tests to take the PC offline. No test may take the
+Wi-Fi card while it is the PC's only connection, unless the owner agrees to
+that test.
+
+A Wi-Fi card can have only one driver at a time, and Intel's driver can't speak
+AWDL. So AirDrop on the built-in card always means taking it from Windows. That
+leaves these ways to stay online:
+
+| Way | Online during AirDrop | Cost |
+|---|---|---|
+| Second connection (USB tethering, cable or USB Wi-Fi) | Yes | Something to plug in. No extra code. |
+| Mdrop also joins the router while it has the card | Yes, except a short break when switching | Large: our own WPA2 and WPA3 code and a virtual network adapter. |
+| Take the card only for a transfer | No, for about a minute each time | Smallest. |
+
+nekodrop offers the last two. We studied its documentation, source layout and
+comments to learn this. No nekodrop code is copied or translated.
+
+Until then the AirDrop switch only listens over Bluetooth. Later, hearing a
+device that wants to share is what makes Mdrop take the card.

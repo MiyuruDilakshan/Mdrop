@@ -1,5 +1,5 @@
 //! Tests the radio: what it hears on AirDrop's channels, and whether it can send.
-//! Usage: mdrop-radio [seconds per visit] [country code]
+//! Usage: mdrop-radio [seconds to look for a phone] [country code]
 //!        mdrop-radio memory    only checks that there is memory for the card
 //!
 //! Needs Mdrop's driver on the card, and the right to lock memory (SYSTEM has
@@ -17,6 +17,8 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 const CHANNELS: [u8; 3] = [6, 44, 149];
+/// What to do between checks for new frames.
+type Each<'a> = &'a mut dyn FnMut(&mut Radio<Card>, &Follow) -> Result<(), Error>;
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -34,7 +36,7 @@ fn run() -> Result<(), Failure> {
         println!("Memory for the card is available, found in {} ms", started.elapsed().as_millis());
         return Ok(());
     }
-    let seconds = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(10).clamp(1, 60);
+    let seconds = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(50).clamp(1, 60);
     let firmware = std::env::current_exe()?.with_file_name("iwlwifi-QuZ-a0-hr-b0-77.ucode");
     let firmware = Firmware::parse(&std::fs::read(firmware)?)?;
     let started = Instant::now();
@@ -50,18 +52,37 @@ fn run() -> Result<(), Failure> {
     let own = own_address(&radio);
     let mut capture = Capture::create(own)?;
     let mut follow = Follow::default();
-    radio.listen(own, CHANNELS[0], Width::Mhz20)?;
-    // Mostly where iPhones are, and short visits, because they fall asleep.
-    for channel in [149, 6, 149, 44, 149, 6, 149] {
+    radio.listen(own, 6, Width::Mhz20)?;
+    // Phones fall asleep quickly, so look where they announce themselves and
+    // where they stay, until one is awake.
+    let hunt = Instant::now();
+    let mut visits = [(6, 3), (149, 2), (6, 3), (44, 2)].into_iter().cycle();
+    while follow.leader.is_none() && hunt.elapsed() < Duration::from_secs(seconds) {
+        let (channel, visit) = visits.next().unwrap();
         radio.set_channel(channel, Width::Mhz20)?;
-        let heard = listen(&mut radio, &mut capture, &mut follow, Duration::from_secs(seconds), &mut |_, _| Ok(()))?;
-        heard.report(channel, &own);
+        let end = Instant::now() + Duration::from_secs(visit);
+        while follow.leader.is_none() && Instant::now() < end {
+            let short = Duration::from_millis(50);
+            let heard = listen(&mut radio, &mut capture, &mut follow, short, &mut |_, _| Ok(()))?;
+            if heard.apple() > 0 {
+                println!("Found after {} ms", hunt.elapsed().as_millis());
+                heard.report(channel, &own);
+            }
+        }
     }
+    let Some(channel) = follow.leader.as_ref().map(|l| l.sync.channels.at(0)).filter(|c| *c != 0) else {
+        println!("No Apple device was awake in {seconds} seconds");
+        return Ok(radio.stop()?);
+    };
+    // The card must prove that it hears the main channel too.
+    radio.set_channel(channel, Width::Mhz20)?;
+    let time = Duration::from_secs(3);
+    listen(&mut radio, &mut capture, &mut follow, time, &mut |_, _| Ok(()))?.report(channel, &own);
 
     println!("Following the nearest Apple device");
     let (mut number, mut refused, mut channel) = (0u16, 0, 0);
     let mut next = 0;
-    let time = Duration::from_secs(seconds * 4);
+    let time = Duration::from_secs(20);
     let heard = listen(&mut radio, &mut capture, &mut follow, time, &mut |radio, follow| {
         let Some((now, leader)) = follow.now().zip(follow.leader.as_ref()) else { return Ok(()) };
         // Be where the iPhone is, and stay put while it is away.
@@ -82,6 +103,7 @@ fn run() -> Result<(), Failure> {
         Ok(())
     })?;
     heard.report(channel, &own);
+    println!("Apple wireless frames by channel: {:?}", heard.channels);
     println!(
         "Sent {number} signals: the card confirmed {}, failed {}. Held back {refused} on a listen-only channel",
         heard.sent, heard.failed
@@ -146,6 +168,8 @@ struct Heard {
     beacons: u32,
     /// How many of each kind, by the first byte.
     kinds: BTreeMap<u8, u32>,
+    /// Apple frames by channel.
+    channels: BTreeMap<u8, u32>,
     sent: u32,
     failed: u32,
     devices: BTreeMap<Mac, Device>,
@@ -184,6 +208,7 @@ impl Heard {
             return false;
         }
         capture.add(frame);
+        *self.channels.entry(frame.channel).or_default() += 1;
         let device = self.devices.entry(header[10..16].try_into().unwrap()).or_default();
         device.frames += 1;
         device.rssi = frame.rssi;
@@ -202,7 +227,7 @@ fn listen(
     capture: &mut Capture,
     follow: &mut Follow,
     time: Duration,
-    each: &mut dyn FnMut(&mut Radio<Card>, &Follow) -> Result<(), Error>,
+    each: Each,
 ) -> Result<Heard, Error> {
     let own = capture.own;
     let mut heard = Heard::default();

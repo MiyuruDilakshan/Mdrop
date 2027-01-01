@@ -60,6 +60,23 @@ function Invoke-Radio($arguments, $until) {
 }
 Invoke-Radio 'memory' (Get-Date).AddMinutes(1)
 
+# A sleeping phone can't be tested, so wait for it while Wi-Fi still works.
+$signal = $null
+if ($Bluetooth) {
+    $signal = Start-Process $Bluetooth "$($Minutes * 60 + 90)" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$data\bluetooth.log"
+    Write-Log 'Waiting for the phone''s AirDrop signal.'
+    $until = (Get-Date).AddSeconds(90)
+    while (-not (Select-String 'AirDrop signal heard' "$data\bluetooth.log" -Quiet)) {
+        if ((Get-Date) -gt $until -or $signal.HasExited) {
+            Stop-Process -Id $signal.Id -ErrorAction SilentlyContinue
+            Write-Log 'No AirDrop signal from a phone. Wi-Fi was not touched.'
+            exit 2
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    Write-Log 'The phone is awake.'
+}
+
 # 2. The guard, before anything is changed.
 $restore = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$data\wifi-restore.ps1`" -RemoveCertificate"
 $when = @((New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes($Minutes)), (New-ScheduledTaskTrigger -AtStartup))
@@ -67,7 +84,6 @@ Register-ScheduledTask $guard -Action $restore -Trigger $when -Principal $system
 Write-Log "If this stops working, Wi-Fi comes back by itself in $Minutes minutes."
 
 $failed = $null
-$signal = $null
 try {
     # 3. Sign the driver with a certificate that only this PC trusts.
     $package = "$data\driver"
@@ -98,7 +114,6 @@ public static extern bool UpdateDriverForPlugAndPlayDevicesW(System.IntPtr windo
 
     # 5. Run the test.
     Remove-Item "$data\awdl.pcap" -ErrorAction SilentlyContinue
-    if ($Bluetooth) { $signal = Start-Process $Bluetooth "$($Minutes * 60)" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$data\bluetooth.log" }
     Invoke-Radio $Arguments (Get-Date).AddMinutes($Minutes).AddSeconds(-45)
 } catch {
     $failed = $_

@@ -30,6 +30,7 @@ Driver_Files = 13
 %Mdrop% = Models,NTamd64.10.0...22000
 
 [Models.NTamd64.10.0...22000]
+%Device% = Card,PCI\VEN_8086&DEV_A0F0&SUBSYS_00748086
 %Device% = Card,PCI\VEN_8086&DEV_A0F0
 
 [Card.NT]

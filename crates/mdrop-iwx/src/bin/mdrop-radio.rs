@@ -5,7 +5,8 @@
 //! Needs Mdrop's driver on the card, and the right to lock memory (SYSTEM has
 //! it). Apple's wireless frames are saved to awdl.pcap. Nothing else is saved.
 
-use mdrop_awdl::frame::{ActionFrame, ChannelSequence, ElectionV2, Subtype, SyncParams, Tlv};
+use mdrop_awdl::clock::{Clock, WINDOW_US};
+use mdrop_awdl::frame::{ActionFrame, ElectionV2, Subtype, SyncParams, Tlv};
 use mdrop_awdl::{Mac, BSSID};
 use mdrop_iwx::firmware::Firmware;
 use mdrop_iwx::radio::{Error, Event, Radio, Rate, Received, Width};
@@ -48,38 +49,76 @@ fn run() -> Result<(), Failure> {
 
     let own = own_address(&radio);
     let mut capture = Capture::create(own)?;
-    let mut best = (0, if radio.may_send_on(44) { 44 } else { 6 });
+    let mut follow = Follow::default();
     radio.listen(own, CHANNELS[0], Width::Mhz20)?;
-    // Several short visits, because a phone may only be awake for a while.
-    for channel in [CHANNELS; 3].concat() {
+    // Mostly where iPhones are, and short visits, because they fall asleep.
+    for channel in [149, 6, 149, 44, 149, 6, 149] {
         radio.set_channel(channel, Width::Mhz20)?;
-        let heard = listen(&mut radio, &mut capture, Duration::from_secs(seconds), &mut |_| Ok(()))?;
+        let heard = listen(&mut radio, &mut capture, &mut follow, Duration::from_secs(seconds), &mut |_, _| Ok(()))?;
         heard.report(channel, &own);
-        if radio.may_send_on(channel) && heard.apple() > best.0 {
-            best = (heard.apple(), channel);
-        }
     }
 
-    let channel = best.1;
-    if !radio.may_send_on(channel) {
-        println!("Sending was not tested: channel {channel} only allows listening.");
-        return Ok(radio.stop()?);
-    }
-    println!("Sending our own signal on channel {channel}");
-    radio.set_channel(channel, Width::Mhz20)?;
-    let (clock, mut next, mut number) = (Instant::now(), Instant::now(), 0);
-    let heard = listen(&mut radio, &mut capture, Duration::from_secs(seconds * 2), &mut |radio| {
-        if Instant::now() >= next {
-            next += Duration::from_micros(110 * 1024);
-            let frame = sync_frame(own, channel, clock.elapsed().as_micros() as u64, number);
-            number = (number + 1) & 0xfff;
-            radio.send(&frame, Rate::Mbps6)?;
+    println!("Following the nearest Apple device");
+    let (mut number, mut refused, mut channel) = (0u16, 0, 0);
+    let mut next = 0;
+    let time = Duration::from_secs(seconds * 4);
+    let heard = listen(&mut radio, &mut capture, &mut follow, time, &mut |radio, follow| {
+        let Some((now, leader)) = follow.now().zip(follow.leader.as_ref()) else { return Ok(()) };
+        // Be where the iPhone is, and stay put while it is away.
+        let wanted = leader.sync.channels.at(leader.clock.sequence_at(now));
+        if wanted != 0 && wanted != channel {
+            radio.set_channel(wanted, Width::Mhz20)?;
+            channel = wanted;
+        }
+        if now < next || wanted == 0 {
+            return Ok(());
+        }
+        next = now + 110 * 1024;
+        match radio.send(&follower_frame(own, channel, now, number, leader), Rate::Mbps6) {
+            Ok(()) => number = (number + 1) & 0xfff,
+            Err(Error::ListenOnly(_)) => refused += 1,
+            Err(e) => return Err(e),
         }
         Ok(())
     })?;
     heard.report(channel, &own);
-    println!("Sent {number} signals: the card confirmed {}, failed {}", heard.sent, heard.failed);
+    println!(
+        "Sent {number} signals: the card confirmed {}, failed {}. Held back {refused} on a listen-only channel",
+        heard.sent, heard.failed
+    );
     Ok(radio.stop()?)
+}
+
+/// The Apple device whose clock we use.
+struct Leader {
+    sync: SyncParams,
+    election: Option<ElectionV2>,
+    clock: Clock,
+}
+
+#[derive(Default)]
+struct Follow {
+    leader: Option<Leader>,
+    /// The card's clock at `Instant`, going by the frame that reached us fastest.
+    card_time: Option<(Instant, u64)>,
+}
+
+impl Follow {
+    fn now(&self) -> Option<u64> {
+        self.card_time.map(|(at, time)| time + at.elapsed().as_micros() as u64)
+    }
+
+    fn heard(&mut self, frame: &Received) {
+        let time = u64::from(frame.time_us);
+        if self.now().is_none_or(|now| time > now || now - time > 50_000) {
+            self.card_time = Some((Instant::now(), time));
+        }
+        let Some(action) = frame.bytes.get(24..).and_then(ActionFrame::parse) else { return };
+        let Some(sync) = action.sync().cloned() else { return };
+        let election = action.tlvs.iter().find_map(|t| if let Tlv::ElectionV2(e) = t { Some(e.clone()) } else { None });
+        let clock = Clock::from_sync(&sync, action.phy_tx_time, action.target_tx_time, time);
+        self.leader = Some(Leader { sync, election, clock });
+    }
 }
 
 /// A private address, so the PC's real one is never broadcast.
@@ -134,14 +173,15 @@ impl Heard {
         }
     }
 
-    fn add(&mut self, frame: &Received, capture: &mut Capture, own: &Mac) {
+    /// Returns whether it is an Apple wireless frame.
+    fn add(&mut self, frame: &Received, capture: &mut Capture, own: &Mac) -> bool {
         self.frames += 1;
         let bytes = frame.bytes;
         *self.kinds.entry(bytes[0]).or_default() += 1;
         self.beacons += u32::from(bytes[0] == 0x80);
-        let Some((header, body)) = bytes.split_at_checked(24) else { return };
+        let Some((header, body)) = bytes.split_at_checked(24) else { return false };
         if header[16..22] != BSSID {
-            return;
+            return false;
         }
         capture.add(frame);
         let device = self.devices.entry(header[10..16].try_into().unwrap()).or_default();
@@ -150,65 +190,68 @@ impl Heard {
         device.knows_us |= body.windows(6).any(|w| w == own);
         if header[0] == 0xd0 {
             if let Some(sync) = ActionFrame::parse(body).as_ref().and_then(ActionFrame::sync) {
-                device.details = format!("master {:02x?}, channels {:?}", sync.master, sync.channels);
+                device.details = format!("channels {:?}", (0..16).map(|i| sync.channels.at(i * 4)).collect::<Vec<_>>());
             }
         }
+        true
     }
 }
 
 fn listen(
     radio: &mut Radio<Card>,
     capture: &mut Capture,
+    follow: &mut Follow,
     time: Duration,
-    each: &mut dyn FnMut(&mut Radio<Card>) -> Result<(), Error>,
+    each: &mut dyn FnMut(&mut Radio<Card>, &Follow) -> Result<(), Error>,
 ) -> Result<Heard, Error> {
     let own = capture.own;
     let mut heard = Heard::default();
     let end = Instant::now() + time;
     while Instant::now() < end {
         radio.poll(&mut |event| match event {
-            Event::Frame(frame) => heard.add(&frame, capture, &own),
+            Event::Frame(frame) => {
+                if heard.add(&frame, capture, &own) {
+                    follow.heard(&frame);
+                }
+            }
             Event::Sent { ok: true, .. } => heard.sent += 1,
             Event::Sent { ok: false, .. } => heard.failed += 1,
         })?;
-        each(radio)?;
+        each(radio, follow)?;
         std::thread::sleep(Duration::from_millis(1));
     }
     Ok(heard)
 }
 
-/// "Here is my clock, and these are my channels", as if leading a group of one.
-fn sync_frame(own: Mac, channel: u8, now: u64, number: u16) -> Vec<u8> {
-    let units = now / 1024;
-    let channels = ChannelSequence::social(channel, 6);
+/// "I follow this device: same clock, same channels."
+fn follower_frame(own: Mac, channel: u8, now: u64, number: u16, leader: &Leader) -> Vec<u8> {
+    let (next_slot, next_sequence) = leader.clock.next_eaw(now);
+    let master = leader.sync.master;
+    let election = leader.election.as_ref();
+    let metric = election.map_or(520, |e| e.master_metric);
+    let counter = election.map_or(0, |e| e.master_counter);
     let body = ActionFrame {
-        subtype: Subtype::Psf,
+        subtype: Subtype::Mif,
         phy_tx_time: now as u32,
         target_tx_time: now as u32,
         tlvs: vec![
             Tlv::Sync(SyncParams {
                 tx_channel: channel,
-                tx_counter: (64 - units % 64) as u16,
-                master_channel: channel,
-                af_period: 110,
-                flags: 0x1800,
-                remaining_aw: (3 - units / 16 % 4) as u16,
-                master: own,
-                sequence: (units / 16) as u16,
-                beacon_alignment: 0,
-                channels: channels.clone(),
+                tx_counter: ((next_slot - now) / 1024) as u16,
+                sequence: next_sequence.wrapping_sub(1 + ((next_slot - now) / WINDOW_US) as u16),
+                ..leader.sync.clone()
             }),
             Tlv::ElectionV2(ElectionV2 {
-                master: own,
-                sync_to: own,
-                master_counter: 0,
-                distance: 0,
-                master_metric: 60,
+                master,
+                sync_to: master,
+                master_counter: counter,
+                distance: 1,
+                master_metric: metric,
                 self_metric: 60,
                 self_counter: 0,
             }),
-            Tlv::Channels(channels),
-            Tlv::SyncTree(vec![own]),
+            Tlv::Channels(leader.sync.channels.clone()),
+            Tlv::SyncTree(vec![master]),
         ],
     };
     let mut frame = vec![0xd0, 0, 0, 0];

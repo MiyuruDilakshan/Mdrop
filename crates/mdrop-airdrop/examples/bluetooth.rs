@@ -4,7 +4,7 @@
 use mdrop_airdrop::bluetooth::{Listener, Signal};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn main() -> windows::core::Result<()> {
     let seconds = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(10);
@@ -16,8 +16,12 @@ fn main() -> windows::core::Result<()> {
             println!("AirDrop signal heard from another device ({} so far)", before + 1);
         }
     })?;
-    let _signal = Signal::start(|status, error| println!("broadcast status {status}, error {error}"))?;
-    std::thread::sleep(Duration::from_secs(seconds));
+    // iPhones go back to sleep after a while, so start again every few seconds.
+    let end = Instant::now() + Duration::from_secs(seconds);
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        let _signal = Signal::start(|status, error| println!("broadcast status {status}, error {error}"))?;
+        std::thread::sleep(left.min(Duration::from_secs(8)));
+    }
     println!("AirDrop signals heard from other devices: {}", count.load(Ordering::Relaxed));
     Ok(())
 }

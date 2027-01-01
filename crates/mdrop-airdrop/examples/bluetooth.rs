@@ -16,7 +16,7 @@ fn main() -> windows::core::Result<()> {
         if before.is_multiple_of(50) {
             println!("{} ms: AirDrop signal heard from another device ({} so far)", started.elapsed().as_millis(), before + 1);
         }
-    })?;
+    }, || println!("Bluetooth stopped"))?;
     // iPhones go back to sleep after a while, so start again every few seconds.
     let end = Instant::now() + Duration::from_secs(seconds);
     while let Some(left) = end.checked_duration_since(Instant::now()) {

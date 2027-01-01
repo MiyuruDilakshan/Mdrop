@@ -7,8 +7,9 @@ use windows::core::{Ref, Result};
 use windows::Devices::Bluetooth::Advertisement::{
     BluetoothLEAdvertisementPublisher, BluetoothLEAdvertisementPublisherStatusChangedEventArgs,
     BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher,
-    BluetoothLEManufacturerData, BluetoothLEScanningMode,
+    BluetoothLEAdvertisementWatcherStoppedEventArgs, BluetoothLEManufacturerData, BluetoothLEScanningMode,
 };
+use windows::Devices::Bluetooth::BluetoothError;
 use windows::Foundation::TypedEventHandler;
 use windows::Storage::Streams::{DataReader, DataWriter};
 
@@ -33,8 +34,9 @@ fn wants_to_share(mut data: &[u8]) -> bool {
 pub struct Listener(BluetoothLEAdvertisementWatcher);
 
 impl Listener {
-    /// `heard` gets the signal strength in dBm.
-    pub fn start(heard: impl Fn(i16) + Send + 'static) -> Result<Self> {
+    /// `heard` gets the signal strength in dBm. `stopped` is called if Windows
+    /// ends it, for example because Bluetooth was switched off.
+    pub fn start(heard: impl Fn(i16) + Send + 'static, stopped: impl Fn() + Send + 'static) -> Result<Self> {
         let watcher = BluetoothLEAdvertisementWatcher::new()?;
         watcher.SetScanningMode(BluetoothLEScanningMode::Active)?;
         watcher.Received(&TypedEventHandler::new(
@@ -47,6 +49,15 @@ impl Listener {
                     if wants_to_share(&bytes) {
                         heard(event.RawSignalStrengthInDBm()?);
                     }
+                }
+                Ok(())
+            },
+        ))?;
+        watcher.Stopped(&TypedEventHandler::new(
+            move |_, event: Ref<BluetoothLEAdvertisementWatcherStoppedEventArgs>| {
+                // Our own `Stop` is not a failure.
+                if event.ok()?.Error()? != BluetoothError::Success {
+                    stopped();
                 }
                 Ok(())
             },

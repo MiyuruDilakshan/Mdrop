@@ -98,7 +98,7 @@ public static extern bool UpdateDriverForPlugAndPlayDevicesW(System.IntPtr windo
 
     # 5. Run the test.
     Remove-Item "$data\awdl.pcap" -ErrorAction SilentlyContinue
-    if ($Bluetooth) { $signal = Start-Process $Bluetooth "$($Minutes * 60)" -WindowStyle Hidden -PassThru }
+    if ($Bluetooth) { $signal = Start-Process $Bluetooth "$($Minutes * 60)" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$data\bluetooth.log" }
     Invoke-Radio $Arguments (Get-Date).AddMinutes($Minutes).AddSeconds(-45)
 } catch {
     $failed = $_
@@ -106,7 +106,10 @@ public static extern bool UpdateDriverForPlugAndPlayDevicesW(System.IntPtr windo
 } finally {
     # 6. Give the card back, whatever happened.
     Stop-ScheduledTask $job -ErrorAction SilentlyContinue
-    if ($signal) { Stop-Process -Id $signal.Id -ErrorAction SilentlyContinue }
+    if ($signal) {
+        Stop-Process -Id $signal.Id -ErrorAction SilentlyContinue
+        Get-Content "$data\bluetooth.log" -ErrorAction SilentlyContinue | ForEach-Object { Write-Log "Bluetooth: $_" }
+    }
     Copy-Item "$data\awdl.pcap" "$root\target" -ErrorAction SilentlyContinue
     Unregister-ScheduledTask $job -Confirm:$false -ErrorAction SilentlyContinue
     try {

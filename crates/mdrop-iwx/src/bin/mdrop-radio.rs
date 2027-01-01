@@ -1,5 +1,5 @@
 //! Tests the radio: what it hears on AirDrop's channels, and whether it can send.
-//! Usage: mdrop-radio [seconds per channel]
+//! Usage: mdrop-radio [seconds per visit] [country code]
 //!        mdrop-radio memory    only checks that there is memory for the card
 //!
 //! Needs Mdrop's driver on the card, and the right to lock memory (SYSTEM has
@@ -39,19 +39,23 @@ fn run() -> Result<(), Failure> {
     let started = Instant::now();
     let mut radio = Radio::start(Card::open()?, lock_memory()?, &firmware)?;
     println!("Card started in {} ms with firmware {}", started.elapsed().as_millis(), firmware.name);
-    for channel in CHANNELS {
-        println!("Channel {channel}: sending {}", if radio.may_send_on(channel) { "allowed" } else { "not allowed" });
+    let rules = |radio: &Radio<Card>| CHANNELS.map(|c| format!("{c}: {:#x}", radio.rules(c))).join(", ");
+    println!("Channel rules at first: {}", rules(&radio));
+    if let Some(code) = std::env::args().nth(2).and_then(|c| c.into_bytes().try_into().ok()) {
+        let accepted = radio.set_country(code)?;
+        println!("Country accepted: {accepted}. Channel rules now: {}", rules(&radio));
     }
 
     let own = own_address(&radio);
     let mut capture = Capture::create(own)?;
-    let mut best = (0, 44);
+    let mut best = (0, if radio.may_send_on(44) { 44 } else { 6 });
     radio.listen(own, CHANNELS[0], Width::Mhz20)?;
-    for channel in CHANNELS {
+    // Several short visits, because a phone may only be awake for a while.
+    for channel in [CHANNELS; 3].concat() {
         radio.set_channel(channel, Width::Mhz20)?;
         let heard = listen(&mut radio, &mut capture, Duration::from_secs(seconds), &mut |_| Ok(()))?;
         heard.report(channel, &own);
-        if channel > 14 && radio.may_send_on(channel) && heard.apple() > best.0 {
+        if radio.may_send_on(channel) && heard.apple() > best.0 {
             best = (heard.apple(), channel);
         }
     }
@@ -101,6 +105,8 @@ struct Device {
 struct Heard {
     frames: u32,
     beacons: u32,
+    /// How many of each kind, by the first byte.
+    kinds: BTreeMap<u8, u32>,
     sent: u32,
     failed: u32,
     devices: BTreeMap<Mac, Device>,
@@ -113,9 +119,10 @@ impl Heard {
 
     fn report(&self, channel: u8, own: &Mac) {
         println!(
-            "Channel {channel}: {} frames, {} beacons, {} Apple wireless frames from {} devices",
+            "Channel {channel}: {} frames, {} beacons, kinds {:02x?}, {} Apple wireless frames from {} devices",
             self.frames,
             self.beacons,
+            self.kinds,
             self.apple(),
             self.devices.len()
         );
@@ -130,6 +137,7 @@ impl Heard {
     fn add(&mut self, frame: &Received, capture: &mut Capture, own: &Mac) {
         self.frames += 1;
         let bytes = frame.bytes;
+        *self.kinds.entry(bytes[0]).or_default() += 1;
         self.beacons += u32::from(bytes[0] == 0x80);
         let Some((header, body)) = bytes.split_at_checked(24) else { return };
         if header[16..22] != BSSID {

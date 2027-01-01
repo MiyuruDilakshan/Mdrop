@@ -11,7 +11,10 @@ fn main() -> windows::core::Result<()> {
     let count = Arc::new(AtomicU32::new(0));
     let heard = count.clone();
     let _listener = Listener::start(move |_| {
-        heard.fetch_add(1, Ordering::Relaxed);
+        let before = heard.fetch_add(1, Ordering::Relaxed);
+        if before.is_multiple_of(50) {
+            println!("AirDrop signal heard from another device ({} so far)", before + 1);
+        }
     })?;
     let _signal = Signal::start(|status, error| println!("broadcast status {status}, error {error}"))?;
     std::thread::sleep(Duration::from_secs(seconds));

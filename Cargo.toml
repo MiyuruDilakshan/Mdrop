@@ -16,5 +16,8 @@ lto = "thin"
 strip = true
 
 # Making an RSA key takes several seconds without optimization.
-[profile.dev.package."*"]
+[profile.dev.package.rsa]
+opt-level = 2
+
+[profile.dev.package.num-bigint-dig]
 opt-level = 2

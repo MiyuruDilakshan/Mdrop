@@ -254,3 +254,11 @@ Windows build, including tools used only while building.
 | zerovec-derive | 0.11.7 | Unicode-3.0 |
 | zlib-rs | 0.6.10 | Zlib |
 | zmij | 1.0.23 | MIT |
+
+## Wi-Fi card code
+
+`crates/mdrop-iwx` was written from OpenBSD's `iwx` driver (ISC) and the
+BSD-3-Clause parts of Intel's `iwlwifi`. Their notices are in
+[crates/mdrop-iwx/LICENSE-THIRD-PARTY.md](crates/mdrop-iwx/LICENSE-THIRD-PARTY.md).
+
+Intel's card firmware is not part of this repository.

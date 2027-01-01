@@ -1975,6 +1975,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mdrop-iwx"
+version = "0.1.0"
+dependencies = [
+ "mdrop-awdl",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "mdrop-shell"
 version = "0.1.0"
 dependencies = [

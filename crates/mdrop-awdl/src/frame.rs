@@ -61,7 +61,7 @@ pub struct ChannelSequence {
     entries: Vec<[u8; 2]>,
 }
 
-/// Unconfirmed layout.
+/// Layout confirmed with an iPhone 8 Plus.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElectionV2 {
     pub master: Mac,
@@ -209,8 +209,16 @@ impl ChannelSequence {
     pub fn at(&self, sequence: u16) -> u8 {
         let windows_per_entry = usize::from(self.step) + 1;
         let entry = self.entries[usize::from(sequence) / windows_per_entry % self.entries.len()];
-        // Unconfirmed: encoding 1 puts flags first; 3 puts the channel first.
-        entry[usize::from(self.encoding == 1)]
+        if self.encoding != 1 {
+            return entry[0];
+        }
+        // Flags come first here, and wide channels are named by their middle.
+        let [flags, channel] = entry;
+        match flags & 0xf {
+            0xd => channel.saturating_sub(2),
+            0xe => channel.saturating_add(2), // Unconfirmed
+            _ => channel,
+        }
     }
 
     fn parse(r: &mut Reader) -> Option<Self> {

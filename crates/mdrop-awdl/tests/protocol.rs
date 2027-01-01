@@ -150,3 +150,44 @@ fn adopts_the_strongest_master_and_avoids_loops() {
     assert_eq!(election.master(timeout), IPHONE);
     assert_eq!(election.master(timeout + 1), PC, "the master went silent");
 }
+
+/// Sent by an iPhone 8 Plus, with its address replaced. Each has the time it
+/// arrived, in microseconds.
+const FROM_AN_IPHONE: [(u64, &str); 3] = [
+    (0, "7f0017f2081000007e7cb14cf77bb14c044900061000060010006e0000181000100000000303030392b607cc00460400630300000f010003ffff1d971d971d971d971d971d97000000002b061d971d971d971d971d97000000000000051500000000000092b607cc0046080200000802000000001229000f030003ffff9580958095809580958095800000000006519580958095809580958000000000000000060b00000000240000008800400418280092b607cc004692b607cc00463b00000000000000080200000802000000000000000000003b0000000c2f00239f4c4b000700000000000000000092b607cc00460400000000007d1000003b0000009d310000000300009500000007090000006f0117ffff0000110e00bf0c32008003faff0000faff00001502007102"),
+    (2471076, "7f0017f2081000003531d74cc930d74c044900062300060010006e0000181000100000000303030392b607cc00460400f90300000f010003ffff1d9700001d97000000000000000000002b061d971d97000000000000000000000000051500000000000092b607cc0046080200000802000000001229000f030003ffff9580000095800000000000000000000006519580958000000000000000000000000000060b00000000240000008800400418280092b607cc004692b607cc00463c00000000000000080200000802000000000000000000003c0000000c2f00239f4c4b000700000000000000000092b607cc00460400000000007d1000003c000000e73d0000c00300009800000007090000006f0117ffff0000110e00bf0c32008003faff0000faff00001502007102"),
+    (4837206, "7f0017f208100000f84bfb4cc24bfb4c044900061c00060010006e0000181000100000000303030392b607cc004604008a0400000f010003ffff1d9700001d97000000000000000000002b061d971d97000000000000000000000000051500000000000092b607cc0046080200000802000000001229000f030003ffff9580000095800000000000000000000006519580958000000000000000000000000000060b00000000240000008800400418280092b607cc004692b607cc00463d00000000000000080200000802000000000000000000003d0000000c2f00239f4c4b000700000000000000000092b607cc00460400000000007d1000003d000000304a0000800400009900000007090000006f0117ffff0000110e00bf0c32008003faff0000faff00001502007102"),
+];
+
+fn iphone_frames() -> Vec<(u64, ActionFrame)> {
+    let bytes = |hex: &str| (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect::<Vec<_>>();
+    FROM_AN_IPHONE.iter().map(|(at, hex)| (1_000_000 + at, ActionFrame::parse(&bytes(hex)).unwrap())).collect()
+}
+
+#[test]
+fn a_real_iphone_is_understood() {
+    let (_, frame) = &iphone_frames()[0];
+    let sync = frame.sync().unwrap();
+    assert_eq!((sync.master, sync.af_period, sync.flags), (IPHONE, 110, 0x1800));
+    let channels: Vec<_> = (0..16).map(|slot| sync.channels.at(slot * 4)).collect();
+    assert_eq!(channels, [149, 149, 149, 149, 149, 149, 0, 0, 6, 149, 149, 149, 149, 149, 0, 0]);
+    let other = frame.tlvs.iter().find_map(|t| if let Tlv::Channels(c) = t { Some(c) } else { None }).unwrap();
+    assert_eq!(other.at(0), 149);
+    let election = frame.tlvs.iter().find_map(|t| if let Tlv::ElectionV2(e) = t { Some(e) } else { None }).unwrap();
+    assert_eq!((election.master, election.sync_to, election.distance), (IPHONE, IPHONE, 0));
+    assert_eq!((election.master_metric, election.self_metric), (520, 520));
+}
+
+#[test]
+fn an_iphones_clock_is_predictable() {
+    let frames = iphone_frames();
+    let clock = |(at, frame): &(u64, ActionFrame)| {
+        Clock::from_sync(frame.sync().unwrap(), frame.phy_tx_time, frame.target_tx_time, *at)
+    };
+    let first = clock(&frames[0]);
+    for later in &frames[1..] {
+        let ((a, number_a), (b, number_b)) = (first.next_eaw(later.0), clock(later).next_eaw(later.0));
+        assert_eq!(number_a, number_b);
+        assert!(a.abs_diff(b) < 2000, "{} us apart", a.abs_diff(b));
+    }
+}

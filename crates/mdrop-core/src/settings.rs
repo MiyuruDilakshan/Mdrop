@@ -24,6 +24,8 @@ pub struct Settings {
     pub ask_before_receive: bool,
     pub start_with_windows: bool,
     pub notifications: bool,
+    /// Set with the switch on the Home page, not on the Settings page.
+    pub airdrop_on: bool,
     pub theme: Theme,
 }
 
@@ -46,6 +48,7 @@ impl Settings {
             ask_before_receive: true,
             start_with_windows: true,
             notifications: true,
+            airdrop_on: false,
             theme: Theme::System,
         }
     }
@@ -213,5 +216,14 @@ mod tests {
         assert!(matches!(folder.validate_change(&current), Err(SettingsError::SaveDirUnavailable(_))));
         let name = Settings { device_name: " ".into(), ..defaults() };
         assert_eq!(name.validate_change(&current), Err(SettingsError::EmptyName));
+    }
+
+    #[test]
+    fn airdrop_is_off_until_turned_on_and_then_remembered() {
+        assert!(!defaults().airdrop_on);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        Settings { airdrop_on: true, ..defaults() }.save(&file).unwrap();
+        assert!(Settings::load(&file, defaults()).airdrop_on);
     }
 }

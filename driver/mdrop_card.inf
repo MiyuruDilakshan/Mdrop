@@ -1,0 +1,76 @@
+; Binds the Mdrop card driver to an Intel AX201.
+; Windows prefers Intel's driver, so this one is used only when Mdrop selects it.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = MdropCard
+ClassGuid   = {5D1F3F0E-0C39-4B0B-9C86-6E5C2B7A41D3}
+Provider    = %Mdrop%
+CatalogFile = mdrop_card.cat
+DriverVer   = 01/01/2027,0.1.0.0
+PnpLockdown = 1
+
+[ClassInstall32]
+AddReg = Class_AddReg
+
+[Class_AddReg]
+HKR,,,0,%ClassName%
+HKR,,Icon,,-5
+
+[SourceDisksNames]
+1 = %Disk%
+
+[SourceDisksFiles]
+mdrop_card.dll = 1
+
+[DestinationDirs]
+Driver_Files = 13
+
+[Manufacturer]
+%Mdrop% = Models,NTamd64.10.0...22000
+
+[Models.NTamd64.10.0...22000]
+%Device% = Card,PCI\VEN_8086&DEV_A0F0
+
+[Card.NT]
+Include   = wudfrd.inf
+Needs     = WUDFRD.NT
+CopyFiles = Driver_Files
+
+[Driver_Files]
+mdrop_card.dll
+
+[Card.NT.HW]
+Include = wudfrd.inf
+Needs   = WUDFRD.NT.HW
+AddReg  = Card_HW
+
+[Card_HW]
+; Only the service (SYSTEM) may open the card.
+HKR,,Security,,"D:P(A;;GA;;;SY)"
+; Without this Windows asks for a shared interrupt line, which can fail.
+HKR,"Interrupt Management",,0x00000010
+HKR,"Interrupt Management\MessageSignaledInterruptProperties",,0x00000010
+HKR,"Interrupt Management\MessageSignaledInterruptProperties",MSISupported,0x00010001,1
+
+[Card.NT.Services]
+Include = wudfrd.inf
+Needs   = WUDFRD.NT.Services
+
+[Card.NT.Wdf]
+UmdfService              = MdropCard,MdropCard_Install
+UmdfServiceOrder         = MdropCard
+UmdfDirectHardwareAccess = AllowDirectHardwareAccess
+UmdfRegisterAccessMode   = RegisterAccessUsingUserModeMapping
+UmdfFileObjectPolicy     = AllowNullAndUnknownFileObjects
+UmdfHostProcessSharing   = ProcessSharingDisabled
+
+[MdropCard_Install]
+UmdfLibraryVersion = 2.31.0
+ServiceBinary      = %13%\mdrop_card.dll
+
+[Strings]
+Mdrop     = "Mdrop"
+ClassName = "Mdrop wireless"
+Disk      = "Mdrop driver files"
+Device    = "Mdrop AirDrop radio (Intel AX201)"

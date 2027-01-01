@@ -1,0 +1,36 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+
+# Build output and downloaded dependencies
+/build/
+/dist/
+/third_party/
+*.exe
+*.dll
+*.sys
+*.cat
+*.obj
+
+# Wi-Fi firmware (downloaded at setup, not redistributed)
+*.ucode
+*.pnvm
+
+# Keys and certificates
+*.pfx
+*.pem
+*.key
+*.cer
+
+# Local data
+*.log
+.env
+.env.*
+
+# Editors and OS
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

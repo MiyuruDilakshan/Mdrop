@@ -131,7 +131,7 @@ impl Tlv {
         let known = match kind {
             4 => SyncParams::parse(data).map(Tlv::Sync),
             18 => ChannelSequence::parse(&mut Reader(data)).map(Tlv::Channels),
-            20 if data.len() % 6 == 0 => Some(Tlv::SyncTree(data.as_chunks().0.to_vec())),
+            20 if data.len().is_multiple_of(6) => Some(Tlv::SyncTree(data.as_chunks().0.to_vec())),
             24 => ElectionV2::parse(data).map(Tlv::ElectionV2),
             _ => None,
         };

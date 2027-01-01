@@ -128,7 +128,7 @@ mod tests {
         fs::create_dir_all(dir.join("sub")).unwrap();
         fs::write(dir.join("a"), "123").unwrap();
         fs::write(dir.join("sub").join("b"), "12345").unwrap();
-        let got = summarize(&[dir.clone()]);
+        let got = summarize(std::slice::from_ref(&dir));
         let expected =
             ShareItem { path: dir, name: "Photos".into(), is_dir: true, size: 8, missing: false };
         assert_eq!(got, vec![expected]);

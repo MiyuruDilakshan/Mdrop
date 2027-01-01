@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mdrop</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <nav aria-label="Main">
+    <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+      <path d="M16 3c5 7 8.5 11.5 8.5 16.5a8.5 8.5 0 0 1-17 0C7.5 14.5 11 10 16 3z"/>
+    </svg>
+    <button type="button" data-page="home" aria-current="page">Home</button>
+    <button type="button" data-page="transfers">Transfers</button>
+    <button type="button" data-page="settings">Settings</button>
+  </nav>
+
+  <main>
+    <section id="home" aria-labelledby="home-title">
+      <header class="power">
+        <div>
+          <h1 id="home-title">AirDrop</h1>
+          <p id="radio-text" role="status">Checking this PC</p>
+        </div>
+        <button type="button" id="radio-switch" class="switch" role="switch"
+                aria-checked="false" aria-labelledby="home-title" aria-describedby="radio-text" disabled></button>
+      </header>
+
+      <div id="pond" class="pond">
+        <div class="rings" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <p id="pond-text" class="pond-text"></p>
+        <ul id="devices" aria-label="Nearby devices"></ul>
+        <p class="self"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3c5 7 8.5 11.5 8.5 16.5a8.5 8.5 0 0 1-17 0C7.5 14.5 11 10 16 3z"/></svg><span id="self-name"></span></p>
+      </div>
+
+      <div class="outbox">
+        <div class="outbox-head">
+          <h2 id="outbox-title">Nothing selected to send</h2>
+          <div class="actions">
+            <button type="button" id="clear" class="plain" hidden>Clear</button>
+            <button type="button" id="pick-folder">Choose folder</button>
+            <button type="button" id="pick-files" class="primary">Choose files</button>
+          </div>
+        </div>
+        <p id="outbox-hint">Drop files here, or right-click them in File Explorer and pick Share with Mdrop.</p>
+        <p id="outbox-error" class="error" role="alert"></p>
+        <ul id="items" aria-labelledby="outbox-title"></ul>
+      </div>
+    </section>
+
+    <section id="transfers" aria-labelledby="transfers-title" hidden>
+      <h1 id="transfers-title">Transfers</h1>
+      <div class="empty">
+        <h2>No transfers yet</h2>
+        <p>Files you send and receive will be listed here.</p>
+      </div>
+    </section>
+
+    <section id="settings" aria-labelledby="settings-title" hidden>
+      <h1 id="settings-title">Settings</h1>
+      <form id="settings-form" novalidate>
+        <div class="field">
+          <label for="device_name">PC name</label>
+          <input id="device_name" name="device_name" type="text" autocomplete="off" spellcheck="false"
+                 aria-describedby="device_name-help device_name-error">
+          <p id="device_name-help" class="help">The name other devices see.</p>
+          <p id="device_name-error" class="error" role="alert"></p>
+        </div>
+        <div class="field">
+          <label for="save_dir">Save received files to</label>
+          <div class="row">
+            <input id="save_dir" name="save_dir" type="text" readonly aria-describedby="save_dir-error">
+            <button type="button" id="pick-save-dir">Change folder</button>
+          </div>
+          <p id="save_dir-error" class="error" role="alert"></p>
+        </div>
+        <fieldset>
+          <legend>Theme</legend>
+          <div class="segments">
+            <label><input type="radio" name="theme" value="system"><span>Same as Windows</span></label>
+            <label><input type="radio" name="theme" value="light"><span>Light</span></label>
+            <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+          </div>
+          <p id="theme-error" class="error" role="alert"></p>
+        </fieldset>
+        <div class="toggle">
+          <label for="ask_before_receive">Ask before receiving files</label>
+          <input id="ask_before_receive" name="ask_before_receive" type="checkbox" class="switch" role="switch"
+                 aria-describedby="ask_before_receive-help ask_before_receive-error">
+          <p id="ask_before_receive-help" class="help">When this is off, anyone nearby can save files to this PC.</p>
+          <p id="ask_before_receive-error" class="error" role="alert"></p>
+        </div>
+        <div class="toggle">
+          <label for="start_with_windows">Start with Windows</label>
+          <input id="start_with_windows" name="start_with_windows" type="checkbox" class="switch" role="switch"
+                 aria-describedby="start_with_windows-help start_with_windows-error">
+          <p id="start_with_windows-help" class="help">Opens in the tray, without a window.</p>
+          <p id="start_with_windows-error" class="error" role="alert"></p>
+        </div>
+        <div class="toggle">
+          <label for="notifications">Show notifications</label>
+          <input id="notifications" name="notifications" type="checkbox" class="switch" role="switch"
+                 aria-describedby="notifications-error">
+          <p id="notifications-error" class="error" role="alert"></p>
+        </div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

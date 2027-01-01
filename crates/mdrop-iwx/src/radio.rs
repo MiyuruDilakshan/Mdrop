@@ -199,6 +199,8 @@ pub struct Radio<R: Registers> {
     antennas: u32,
     /// What the card allows on each channel.
     rules: Vec<(u8, u32)>,
+    /// When another device was last heard on a channel.
+    last_heard: Option<(u8, Instant)>,
     channel: u8,
     last_check: Instant,
     // The card uses these for as long as it runs.
@@ -242,6 +244,7 @@ impl<R: Registers> Radio<R> {
             address: [0; 6],
             antennas: 0,
             rules: Vec::new(),
+            last_heard: None,
             channel: 0,
             last_check: Instant::now(),
             _images: Vec::new(),
@@ -259,7 +262,12 @@ impl<R: Registers> Radio<R> {
     pub fn may_send_on(&self, channel: u8) -> bool {
         const USABLE: u32 = 1;
         const ACTIVE: u32 = 1 << 3;
-        self.rules(channel) & (USABLE | ACTIVE) == USABLE | ACTIVE
+        const RADAR: u32 = 1 << 4;
+        const RECENT: Duration = Duration::from_secs(5);
+        let rules = self.rules(channel);
+        // Listen-only channels are for following others, not for going first.
+        let in_use = self.last_heard.is_some_and(|(n, at)| n == channel && at.elapsed() < RECENT);
+        rules & USABLE != 0 && (rules & ACTIVE != 0 || rules & RADAR == 0 && in_use)
     }
 
     /// The card's own flags for a channel, for test reports.
@@ -438,6 +446,7 @@ impl<R: Registers> Radio<R> {
 
     /// Tells the card which country it is in. The card decides what that
     /// allows, and returns `false` if it keeps the rules it had.
+    /// An AX201 in a laptop normally trusts only its own settings.
     pub fn set_country(&mut self, code: [u8; 2]) -> Result<bool> {
         const FROM_SOFTWARE: u8 = 9;
         self.country(code, FROM_SOFTWARE)
@@ -666,6 +675,9 @@ impl<R: Registers> Radio<R> {
         match (queue, group, code) {
             (_, _, 0xc1) if queue != COMMAND_QUEUE => {
                 if let Some((frame, info)) = received(body) {
+                    if info.channel == self.channel {
+                        self.last_heard = Some((info.channel, Instant::now()));
+                    }
                     on(Event::Frame(Received { bytes: &frame, ..info }));
                 }
             }
@@ -762,7 +774,8 @@ fn received(body: &[u8]) -> Option<(Vec<u8>, Received<'static>)> {
     const GOOD: u8 = 0b11; // checksum and buffer space
     const PADDED: u8 = 0x20;
     let (info, data) = body.split_at_checked(INFO)?;
-    let length = usize::from(u16::from_le_bytes([info[0], info[1]]));
+    const CHECKSUM: usize = 4;
+    let length = usize::from(u16::from_le_bytes([info[0], info[1]])).checked_sub(CHECKSUM)?;
     if info[12] & GOOD != GOOD || length < 10 {
         return None;
     }

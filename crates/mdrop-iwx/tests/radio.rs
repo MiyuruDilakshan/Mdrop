@@ -221,8 +221,8 @@ fn start() -> (Shared, Radio<Shared>) {
 
 fn received(frame: &[u8], padded: bool) -> Vec<u8> {
     let mut body = vec![0u8; 48];
-    // The card counts its own padding.
-    let length = frame.len() as u16 + if padded { 2 } else { 0 };
+    // The card counts its own padding and the checksum.
+    let length = frame.len() as u16 + 4 + if padded { 2 } else { 0 };
     body[..2].copy_from_slice(&length.to_le_bytes());
     body[3] = if padded { 0x20 } else { 0 };
     body[12] = 3;
@@ -235,6 +235,7 @@ fn received(frame: &[u8], padded: bool) -> Vec<u8> {
     } else {
         body.extend(frame);
     }
+    body.extend(*b"CRC!");
     packet(0xc1, 0, 0, 0x80, &body)
 }
 
@@ -440,4 +441,22 @@ fn the_card_decides_what_a_country_allows() {
     // An answer of "no" must not change the rules.
     assert!(!radio.set_country(*b"QQ").unwrap());
     assert!(radio.may_send_on(44) && radio.may_send_on(149));
+}
+
+#[test]
+fn a_listen_only_channel_opens_while_others_use_it() {
+    let (card, mut radio) = start();
+    radio.listen([2, 0, 0, 0, 0, 1], 149, Width::Mhz20).unwrap();
+    let hear = |radio: &mut Radio<Shared>, channel: u8| {
+        let mut heard = received(&[0x80; 60], false);
+        heard[8 + 34] = channel;
+        card.0.borrow_mut().give(&[heard]);
+        radio.poll(&mut |_| ()).unwrap();
+    };
+    assert!(matches!(radio.send(&[0xd0; 40], Rate::Mbps6), Err(Error::ListenOnly(149))));
+    hear(&mut radio, 149);
+    radio.send(&[0xd0; 40], Rate::Mbps6).unwrap();
+
+    hear(&mut radio, 36); // not usable here at all
+    assert!(!radio.may_send_on(36));
 }

@@ -6,6 +6,8 @@
 param(
     [Parameter(Mandatory)][string]$Radio,
     [string]$Arguments = '',
+    # Sends the Bluetooth signal that makes iPhones switch on their side.
+    [string]$Bluetooth = '',
     [ValidateRange(1, 10)][int]$Minutes = 3
 )
 $ErrorActionPreference = 'Stop'
@@ -40,13 +42,17 @@ if (-not (Test-Path "$data\intel-driver\*.inf")) {
 }
 Write-Log "Saved Intel's driver ($inf)."
 
+# Going back must work before there is anything to go back from.
+& "$data\wifi-restore.ps1" | ForEach-Object { Write-Log $_ }
+
 # 2. The guard, before anything is changed.
-$restore = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$data\wifi-restore.ps1`""
+$restore = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$data\wifi-restore.ps1`" -RemoveCertificate"
 $when = @((New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes($Minutes)), (New-ScheduledTaskTrigger -AtStartup))
 Register-ScheduledTask $guard -Action $restore -Trigger $when -Principal $system -Settings $keepRunning -Force | Out-Null
 Write-Log "If this stops working, Wi-Fi comes back by itself in $Minutes minutes."
 
 $failed = $null
+$signal = $null
 try {
     # 3. Sign the driver with a certificate that only this PC trusts.
     $package = "$data\driver"
@@ -70,15 +76,17 @@ public static extern bool UpdateDriverForPlugAndPlayDevicesW(System.IntPtr windo
 '@
     $restart = $false
     $force = 1
-    if (-not [Mdrop.Setup]::UpdateDriverForPlugAndPlayDevicesW([IntPtr]::Zero, 'PCI\VEN_8086&DEV_A0F0', "$package\mdrop_card.inf", $force, [ref]$restart)) {
+    $id = (Get-PnpDeviceProperty -InstanceId $card.InstanceId -KeyName DEVPKEY_Device_HardwareIds).Data[0]
+    if (-not [Mdrop.Setup]::UpdateDriverForPlugAndPlayDevicesW([IntPtr]::Zero, $id, "$package\mdrop_card.inf", $force, [ref]$restart)) {
         throw "Windows refused the driver (error 0x{0:X8})." -f [Runtime.InteropServices.Marshal]::GetLastWin32Error()
     }
     Write-Log "Card taken. Restart needed: $restart"
 
     # 5. Run the test as SYSTEM, which may lock memory for the card.
-    Remove-Item "$data\radio.log" -ErrorAction SilentlyContinue
+    Remove-Item "$data\radio.log", "$data\awdl.pcap" -ErrorAction SilentlyContinue
     $run = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"`"$data\mdrop-radio.exe`" $Arguments > `"$data\radio.log`" 2>&1`"" -WorkingDirectory $data
     Register-ScheduledTask $job -Action $run -Principal $system -Settings $keepRunning -Force | Out-Null
+    if ($Bluetooth) { $signal = Start-Process $Bluetooth "$($Minutes * 60)" -WindowStyle Hidden -PassThru }
     Start-ScheduledTask $job
     $end = (Get-Date).AddMinutes($Minutes).AddSeconds(-45)
     do { Start-Sleep 1 } while ((Get-ScheduledTask $job).State -eq 'Running' -and (Get-Date) -lt $end)
@@ -89,10 +97,12 @@ public static extern bool UpdateDriverForPlugAndPlayDevicesW(System.IntPtr windo
 } finally {
     # 6. Give the card back, whatever happened.
     Stop-ScheduledTask $job -ErrorAction SilentlyContinue
+    if ($signal) { Stop-Process -Id $signal.Id -ErrorAction SilentlyContinue }
     Get-Content "$data\radio.log" -ErrorAction SilentlyContinue | Add-Content $log -Encoding utf8
+    Copy-Item "$data\awdl.pcap" "$root\target" -ErrorAction SilentlyContinue
     Unregister-ScheduledTask $job -Confirm:$false -ErrorAction SilentlyContinue
     try {
-        & "$data\wifi-restore.ps1" | ForEach-Object { Write-Log $_ }
+        & "$data\wifi-restore.ps1" -RemoveCertificate | ForEach-Object { Write-Log $_ }
         Unregister-ScheduledTask $guard -Confirm:$false
     } catch {
         Write-Log "Giving the card back failed: $_ The guard will try again."

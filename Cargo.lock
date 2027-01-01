@@ -1798,6 +1798,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mdrop-awdl"
+version = "0.1.0"
+
+[[package]]
 name = "mdrop-core"
 version = "0.1.0"
 dependencies = [

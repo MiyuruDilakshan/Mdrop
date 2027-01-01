@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["app/src-tauri", "crates/mdrop-core", "crates/mdrop-shell"]
+members = ["app/src-tauri", "crates/mdrop-awdl", "crates/mdrop-core", "crates/mdrop-shell"]
 
 [workspace.package]
 version = "0.1.0"

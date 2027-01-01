@@ -10,8 +10,9 @@ pub struct ShareItem {
     pub path: PathBuf,
     pub name: String,
     pub is_dir: bool,
-    /// Total bytes, including everything inside a folder.
-    pub size: u64,
+    /// Total bytes, including everything inside a folder. `None` until a folder
+    /// has been measured.
+    pub size: Option<u64>,
     pub missing: bool,
 }
 
@@ -36,21 +37,27 @@ pub fn take_list(dir: &Path, file: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+/// Describes each item and measures folders, which can take a while.
 pub fn summarize(paths: &[PathBuf]) -> Vec<ShareItem> {
-    paths.iter().map(|path| summarize_one(path)).collect()
+    let mut items = outline(paths);
+    for item in items.iter_mut().filter(|item| item.size.is_none()) {
+        item.size = Some(folder_size(&item.path));
+    }
+    items
 }
 
-fn summarize_one(path: &Path) -> ShareItem {
+/// Like `summarize`, but quick: folder sizes are left out.
+pub fn outline(paths: &[PathBuf]) -> Vec<ShareItem> {
+    paths.iter().map(|path| outline_one(path)).collect()
+}
+
+fn outline_one(path: &Path) -> ShareItem {
     let metadata = fs::metadata(path).ok();
     let is_dir = metadata.as_ref().is_some_and(|m| m.is_dir());
     ShareItem {
         name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
         is_dir,
-        size: match &metadata {
-            Some(_) if is_dir => folder_size(path),
-            Some(m) => m.len(),
-            None => 0,
-        },
+        size: (!is_dir).then(|| metadata.as_ref().map_or(0, |m| m.len())),
         missing: metadata.is_none(),
         path: path.to_owned(),
     }
@@ -130,7 +137,7 @@ mod tests {
         fs::write(dir.join("sub").join("b"), "12345").unwrap();
         let got = summarize(std::slice::from_ref(&dir));
         let expected =
-            ShareItem { path: dir, name: "Photos".into(), is_dir: true, size: 8, missing: false };
+            ShareItem { path: dir, name: "Photos".into(), is_dir: true, size: Some(8), missing: false };
         assert_eq!(got, vec![expected]);
     }
 
@@ -139,7 +146,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let got = summarize(&[root.path().join("gone.txt")]);
         assert!(got[0].missing);
-        assert_eq!((got[0].name.as_str(), got[0].size), ("gone.txt", 0));
+        assert_eq!((got[0].name.as_str(), got[0].size), ("gone.txt", Some(0)));
     }
 
     #[test]
@@ -157,6 +164,17 @@ mod tests {
             .output()
             .unwrap();
         assert!(made.status.success());
-        assert_eq!(summarize(&[shared])[0].size, 3);
+        assert_eq!(summarize(&[shared])[0].size, Some(3));
+    }
+
+    #[test]
+    fn outline_does_not_measure_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let (folder, file) = (root.path().join("Photos"), root.path().join("a"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(&file, "123").unwrap();
+        let got = outline(&[folder, file]);
+        assert!(got[0].is_dir);
+        assert_eq!((got[0].size, got[1].size), (None, Some(3)));
     }
 }

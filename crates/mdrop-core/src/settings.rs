@@ -73,12 +73,33 @@ impl Settings {
     }
 
     pub fn validate(&self) -> Result<(), SettingsError> {
+        self.check_name()?;
+        self.check_save_dir()
+    }
+
+    /// Checks only what differs from `current`, so an unplugged drive doesn't
+    /// stop the user from changing something else.
+    pub fn validate_change(&self, current: &Self) -> Result<(), SettingsError> {
+        if self.device_name != current.device_name {
+            self.check_name()?;
+        }
+        if self.save_dir != current.save_dir {
+            self.check_save_dir()?;
+        }
+        Ok(())
+    }
+
+    fn check_name(&self) -> Result<(), SettingsError> {
         if self.device_name.trim().is_empty() {
             return Err(SettingsError::EmptyName);
         }
         if self.device_name.len() > MAX_NAME_BYTES {
             return Err(SettingsError::NameTooLong);
         }
+        Ok(())
+    }
+
+    pub fn check_save_dir(&self) -> Result<(), SettingsError> {
         // The folder itself may not exist yet, but something above it must.
         let nearest = self.save_dir.ancestors().find(|dir| dir.exists());
         if !self.save_dir.is_absolute() || !nearest.is_some_and(Path::is_dir) {
@@ -172,5 +193,25 @@ mod tests {
         let s = Settings { save_dir: free.join("Mdrop"), ..defaults() };
         assert_eq!(s.validate(), Err(SettingsError::SaveDirUnavailable(free.join("Mdrop"))));
         assert_eq!(s.save_dir, free.join("Mdrop"));
+    }
+
+    fn missing_drive() -> PathBuf {
+        ('D'..='Z').map(|c| PathBuf::from(format!(r"{c}:\"))).find(|p| !p.exists()).unwrap()
+    }
+
+    #[test]
+    fn unplugged_drive_allows_other_changes() {
+        let current = Settings { save_dir: missing_drive().join("Mdrop"), ..defaults() };
+        let next = Settings { theme: Theme::Dark, device_name: "Desk".into(), ..current.clone() };
+        assert_eq!(next.validate_change(&current), Ok(()));
+    }
+
+    #[test]
+    fn changed_fields_are_checked() {
+        let current = defaults();
+        let folder = Settings { save_dir: missing_drive().join("New"), ..defaults() };
+        assert!(matches!(folder.validate_change(&current), Err(SettingsError::SaveDirUnavailable(_))));
+        let name = Settings { device_name: " ".into(), ..defaults() };
+        assert_eq!(name.validate_change(&current), Err(SettingsError::EmptyName));
     }
 }

@@ -1,0 +1,152 @@
+use mdrop_awdl::clock::Clock;
+use mdrop_awdl::data::{link_local, DataFrame};
+use mdrop_awdl::election::Election;
+use mdrop_awdl::frame::{ActionFrame, ChannelSequence, Subtype, SyncParams, Tlv};
+use mdrop_awdl::Mac;
+
+const IPHONE: Mac = [0x92, 0xb6, 0x07, 0xcc, 0x00, 0x46];
+const PC: Mac = [0x02, 1, 2, 3, 4, 5];
+
+fn sync() -> SyncParams {
+    SyncParams {
+        tx_channel: 44,
+        tx_counter: 40,
+        master_channel: 44,
+        af_period: 110,
+        flags: 0x1800,
+        remaining_aw: 8,
+        master: IPHONE,
+        sequence: 0x1234,
+        beacon_alignment: 0,
+        channels: ChannelSequence::social(44, 6),
+    }
+}
+
+/// Byte by byte from figures 4, 6 and 8 of the AWDL paper.
+#[test]
+fn layout_matches_the_paper() {
+    let frame = ActionFrame {
+        subtype: Subtype::Psf,
+        phy_tx_time: 0x0403_0201,
+        target_tx_time: 0x0403_0200,
+        tlvs: vec![Tlv::Sync(sync())],
+    };
+    let bytes = frame.to_bytes();
+    assert_eq!(bytes[..16], [127, 0, 0x17, 0xf2, 8, 0x10, 0, 0, 1, 2, 3, 4, 0, 2, 3, 4]);
+    let body = &bytes[19..];
+    assert_eq!(bytes[16], 4);
+    assert_eq!(u16::from_le_bytes([bytes[17], bytes[18]]) as usize, body.len());
+    assert_eq!(body[..5], [44, 40, 0, 44, 0]);
+    assert_eq!(body[5..9], [16, 0, 110, 0]);
+    assert_eq!(body[17..21], [3, 3, 3, 3]);
+    assert_eq!(body[21..27], IPHONE);
+    assert_eq!(body[27..31], [4, 0, 0x34, 0x12]);
+    assert_eq!(body[33..39], [15, 0, 0, 3, 0xff, 0xff]);
+    assert_eq!(body[39..55], [44, 44, 44, 44, 0, 0, 0, 0, 6, 44, 44, 44, 0, 0, 0, 0]);
+}
+
+#[test]
+fn frames_survive_a_round_trip() {
+    let frame = ActionFrame {
+        subtype: Subtype::Mif,
+        phy_tx_time: 10,
+        target_tx_time: 7,
+        tlvs: vec![
+            Tlv::Sync(sync()),
+            Tlv::Channels(ChannelSequence::social(149, 6)),
+            Tlv::SyncTree(vec![IPHONE, PC]),
+            Tlv::Other { kind: 200, data: vec![1, 2, 3] },
+        ],
+    };
+    assert_eq!(ActionFrame::parse(&frame.to_bytes()).unwrap(), frame);
+}
+
+#[test]
+fn damaged_frames_never_panic() {
+    let frame = ActionFrame {
+        subtype: Subtype::Mif,
+        phy_tx_time: 0,
+        target_tx_time: 0,
+        tlvs: vec![Tlv::Sync(sync()), Tlv::SyncTree(vec![PC])],
+    };
+    let good = frame.to_bytes();
+    for end in 0..good.len() {
+        let _ = ActionFrame::parse(&good[..end]);
+    }
+    for i in 0..good.len() {
+        for value in [0, 1, 0x7f, 0xff] {
+            let mut bad = good.clone();
+            bad[i] = value;
+            let _ = ActionFrame::parse(&bad);
+        }
+    }
+    assert!(ActionFrame::parse(&good[..good.len() - 1]).is_none(), "a cut field is refused");
+    assert!(ActionFrame::parse(&[127, 0, 0x50, 0xf2, 8, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_none());
+}
+
+#[test]
+fn clock_follows_equation_one() {
+    // tAW * 1024 - (phy - target) + received
+    let clock = Clock::from_sync(&sync(), 1_000_300, 1_000_000, 5_000_000);
+    let start = 5_000_000 + 40 * 1024 - 300;
+    assert_eq!(clock.next_eaw(5_000_000), (start, 0x1234 / 4 * 4 + 4));
+    assert_eq!(clock.sequence_at(start), 0x1234 / 4 * 4 + 4);
+    assert_eq!(clock.sequence_at(start + 16 * 1024), 0x1234 / 4 * 4 + 5);
+    assert_eq!(clock.sequence_at(start - 1), 0x1234 / 4 * 4 + 3);
+}
+
+#[test]
+fn clock_survives_sequence_wrap() {
+    let near_end = SyncParams { sequence: 0xfffc, tx_counter: 0, ..sync() };
+    let clock = Clock::from_sync(&near_end, 0, 0, 1_000_000);
+    assert_eq!(clock.sequence_at(1_000_000), 0);
+    assert_eq!(clock.sequence_at(1_000_000 - 1), 0xffff);
+}
+
+#[test]
+fn channel_follows_equation_two() {
+    let channels = ChannelSequence::social(44, 6);
+    assert_eq!(channels.at(0), 44);
+    assert_eq!(channels.at(15), 44);
+    assert_eq!(channels.at(16), 0);
+    assert_eq!(channels.at(32), 6);
+    assert_eq!(channels.at(64 + 35), 6);
+}
+
+#[test]
+fn data_frames_survive_a_round_trip() {
+    let bytes = DataFrame { sequence: 0x0102, ethertype: 0x86dd, payload: &[9, 8] }.to_bytes();
+    assert_eq!(
+        bytes,
+        [0xaa, 0xaa, 3, 0, 0x17, 0xf2, 8, 0, 3, 4, 2, 1, 0, 0, 0x86, 0xdd, 9, 8]
+    );
+    let back = DataFrame::parse(&bytes).unwrap();
+    assert_eq!((back.sequence, back.ethertype, back.payload), (0x0102, 0x86dd, &[9u8, 8][..]));
+    for end in 0..16 {
+        assert!(DataFrame::parse(&bytes[..end]).is_none());
+    }
+}
+
+/// The example address in the AirDrop paper, figure 2.
+#[test]
+fn address_comes_from_the_mac() {
+    assert_eq!(link_local(IPHONE).to_string(), "fe80::90b6:7ff:fecc:46");
+}
+
+#[test]
+fn adopts_the_strongest_master_and_avoids_loops() {
+    let mut election = Election::new(PC, 60);
+    assert_eq!(election.master(0), PC);
+    election.heard(IPHONE, IPHONE, 520, &[IPHONE], -50, 0);
+    assert_eq!(election.master(0), IPHONE);
+
+    let other = [6; 6];
+    election.heard(other, other, 530, &[other, PC], -50, 0);
+    assert_eq!(election.master(0), IPHONE, "its path already contains us");
+    election.heard(other, other, 530, &[other], -90, 0);
+    assert_eq!(election.master(0), IPHONE, "too weak to rely on");
+
+    let timeout = 96 * 16 * 1024;
+    assert_eq!(election.master(timeout), IPHONE);
+    assert_eq!(election.master(timeout + 1), PC, "the master went silent");
+}

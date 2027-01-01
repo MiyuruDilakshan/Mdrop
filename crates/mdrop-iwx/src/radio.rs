@@ -197,8 +197,8 @@ pub struct Radio<R: Registers> {
     heard: Heard,
     address: Mac,
     antennas: u32,
-    /// Channels where sending is allowed.
-    may_send: Vec<u8>,
+    /// What the card allows on each channel.
+    rules: Vec<(u8, u32)>,
     channel: u8,
     last_check: Instant,
     // The card uses these for as long as it runs.
@@ -241,7 +241,7 @@ impl<R: Registers> Radio<R> {
             heard: Heard::default(),
             address: [0; 6],
             antennas: 0,
-            may_send: Vec::new(),
+            rules: Vec::new(),
             channel: 0,
             last_check: Instant::now(),
             _images: Vec::new(),
@@ -257,7 +257,14 @@ impl<R: Registers> Radio<R> {
     }
 
     pub fn may_send_on(&self, channel: u8) -> bool {
-        self.may_send.contains(&channel)
+        const USABLE: u32 = 1;
+        const ACTIVE: u32 = 1 << 3;
+        self.rules(channel) & (USABLE | ACTIVE) == USABLE | ACTIVE
+    }
+
+    /// The card's own flags for a channel, for test reports.
+    pub fn rules(&self, channel: u8) -> u32 {
+        self.rules.iter().find(|(n, _)| *n == channel).map_or(0, |(_, flags)| *flags)
     }
 
     /// Takes the card from any state to powered up and idle.
@@ -423,20 +430,32 @@ impl<R: Registers> Radio<R> {
         self.command(PHY_OPS, 0x04, 0, &[0; 20])?; // the card handles overheating
         self.command(LONG, 0x77, 0, &[0; 4])?; // no power saving
 
-        // Ask which channels are allowed here. "ZZ" means the card decides.
-        let mut country = vec![b'Z', b'Z', 0x10, 0];
-        country.extend([0; 24]);
-        let answer = self.command(LONG, 0xc8, 0, &country)?;
-        const USABLE: u32 = 1;
-        const ACTIVE: u32 = 1 << 3;
-        let count = word(&answer, 4).unwrap_or(0) as usize;
-        self.may_send = channel_numbers()
-            .enumerate()
-            .take(count)
-            .filter(|(i, _)| word(&answer, 5 + i).is_some_and(|f| f & (USABLE | ACTIVE) == USABLE | ACTIVE))
-            .map(|(_, channel)| channel)
-            .collect();
+        // "ZZ" asks for the rules the card already has.
+        const CURRENT: u8 = 0x10;
+        self.country(*b"ZZ", CURRENT)?;
         Ok(())
+    }
+
+    /// Tells the card which country it is in. The card decides what that
+    /// allows, and returns `false` if it keeps the rules it had.
+    pub fn set_country(&mut self, code: [u8; 2]) -> Result<bool> {
+        const FROM_SOFTWARE: u8 = 9;
+        self.country(code, FROM_SOFTWARE)
+    }
+
+    fn country(&mut self, code: [u8; 2], source: u8) -> Result<bool> {
+        let mut command = vec![code[1], code[0], source, 0];
+        command.extend([0; 24]);
+        let answer = self.command(LONG, 0xc8, 0, &command)?;
+        let word = |i: usize| answer.get(i * 4..i * 4 + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        const NEW_RULES: u32 = 0;
+        const SAME_RULES: u32 = 1;
+        if !matches!(word(0), Some(NEW_RULES | SAME_RULES)) {
+            return Ok(false);
+        }
+        let count = word(4).unwrap_or(0) as usize;
+        self.rules = channel_numbers().enumerate().take(count).filter_map(|(i, n)| Some((n, word(5 + i)?))).collect();
+        Ok(true)
     }
 
     fn read_address(&mut self) -> Result<()> {

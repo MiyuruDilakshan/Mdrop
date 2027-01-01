@@ -128,6 +128,13 @@ impl Card {
                 answer[16] = 110;
                 answer[20 + 4 * 16] = 0b1001; // channel 44: may transmit
                 answer[20 + 4 * 42] = 0b0001; // channel 149: listen only
+                if body[..2] == *b"KL" {
+                    answer[4..6].copy_from_slice(b"KL");
+                    answer[20 + 4 * 42] = 0b1001;
+                } else if body[..2] != *b"ZZ" {
+                    answer[0] = 2; // not a country it knows
+                    answer[20 + 4 * 16] = 0;
+                }
             }
             _ => {}
         }
@@ -421,4 +428,16 @@ fn memory_is_enough_only_with_long_unbroken_pieces() {
     let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/downloads/firmware/iwlwifi-QuZ-a0-hr-b0-77.ucode");
     let firmware = Firmware::parse(&std::fs::read(file).unwrap_or_else(|_| firmware_file())).unwrap();
     Radio::start(Shared::default(), unsafe { Pool::new(pool) }, &firmware).unwrap();
+}
+
+#[test]
+fn the_card_decides_what_a_country_allows() {
+    let (_card, mut radio) = start();
+    assert!(!radio.may_send_on(149));
+    assert!(radio.set_country(*b"LK").unwrap());
+    assert!(radio.may_send_on(149));
+
+    // An answer of "no" must not change the rules.
+    assert!(!radio.set_country(*b"QQ").unwrap());
+    assert!(radio.may_send_on(44) && radio.may_send_on(149));
 }

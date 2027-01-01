@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod airdrop;
 mod commands;
 mod tray;
 
@@ -16,6 +17,7 @@ struct AppState {
     share_dir: PathBuf,
     settings: Mutex<Settings>,
     inbox: ShareInbox,
+    airdrop: airdrop::AirDrop,
     /// Set when something asks for the window before it exists.
     show_when_ready: AtomicBool,
 }
@@ -38,6 +40,7 @@ fn main() {
             share_dir: data_dir.join("share"),
             settings: Mutex::new(settings),
             inbox: ShareInbox::default(),
+            airdrop: airdrop::AirDrop::default(),
             show_when_ready: AtomicBool::new(!hidden),
         })
         // Must be the first plugin: a second start hands over its arguments and exits.
@@ -52,6 +55,7 @@ fn main() {
             commands::save_settings,
             commands::check_save_dir,
             commands::get_radio_state,
+            commands::set_airdrop,
             commands::pick_files,
             commands::pick_folder,
             commands::summarize_paths,
@@ -69,6 +73,10 @@ fn main() {
                 eprintln!("could not check start with Windows: {error}");
             }
             tray::create(app)?;
+            let on = app.state::<AppState>().settings.lock().unwrap().airdrop_on;
+            if on {
+                airdrop::turn(app, true);
+            }
             receive_share(app, &args);
             if app.state::<AppState>().show_when_ready.load(Ordering::SeqCst) {
                 show_window(app);

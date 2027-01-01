@@ -35,20 +35,36 @@ applyTheme();
 // AirDrop state
 
 const RADIO_TEXT = {
-  not_installed: ["AirDrop isn't set up on this PC yet", "Nearby iPhones, iPads and Macs will appear here once AirDrop is set up."],
-  off: ["Off", "Turn on AirDrop to see nearby devices."],
-  starting: ["Starting", "Getting the Wi-Fi card ready."],
-  on: ["On", "Looking for devices. On the iPhone, set AirDrop to Everyone."],
+  off: ["Off", "Turn on AirDrop to notice nearby iPhones, iPads and Macs."],
+  on: ["On. Sending and receiving files isn't ready yet.", "Listening for Apple devices that want to share."],
+  nearby: ["On. Sending and receiving files isn't ready yet.", "An Apple device close by wants to share."],
 };
+let recheck;
 function showRadio(radio) {
-  const [status, pond] = RADIO_TEXT[radio.state] ?? [radio.message, "AirDrop stopped working."];
+  const [status, pond] = RADIO_TEXT[radio.state] ?? [radio.message, "AirDrop is off because of a problem."];
+  const on = radio.state === "on" || radio.state === "nearby";
   $("radio-text").textContent = status;
   $("pond-text").textContent = pond;
-  $("radio-switch").setAttribute("aria-checked", String(radio.state === "on"));
-  // Turning the radio on arrives with the service in stage 2.
-  $("radio-switch").disabled = true;
-  $("pond").classList.toggle("looking", radio.state === "on");
+  $("radio-switch").setAttribute("aria-checked", String(on));
+  $("radio-switch").disabled = false;
+  $("pond").classList.toggle("looking", on);
+  // Nothing tells us when a device goes quiet, so look again.
+  clearTimeout(recheck);
+  if (radio.state === "nearby") recheck = setTimeout(refreshRadio, 3000);
 }
+async function refreshRadio() {
+  showRadio(await invoke("get_radio_state"));
+}
+$("radio-switch").addEventListener("click", async () => {
+  const on = $("radio-switch").getAttribute("aria-checked") !== "true";
+  $("radio-switch").disabled = true;
+  try {
+    showRadio(await invoke("set_airdrop", { on }));
+  } catch (reason) {
+    showRadio({ state: "error", message: String(reason) });
+  }
+});
+listen("radio-changed", refreshRadio);
 
 // Files to send
 
@@ -156,6 +172,7 @@ const listeningForShares = listen("share-received", takeShare);
 
 function showSettings() {
   for (const [key, value] of Object.entries(settings)) {
+    if (key === "airdrop_on") continue; // has its own switch
     if (key === "theme") {
       document.querySelector(`[name="theme"][value="${value}"]`).checked = true;
     } else if (typeof value === "boolean") {
@@ -201,7 +218,7 @@ async function start() {
   showSettings();
   showItems();
   $("save_dir-error").textContent = (await invoke("check_save_dir")) ?? "";
-  showRadio(await invoke("get_radio_state"));
+  await refreshRadio();
   // Listen first, so a share can't arrive between the check and the listener.
   await listeningForShares;
   await takeShare();

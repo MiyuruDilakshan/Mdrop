@@ -1,6 +1,6 @@
 //! Calls the page can make.
 
-use crate::AppState;
+use crate::{airdrop, AppState};
 use mdrop_core::radio::RadioState;
 use mdrop_core::settings::Settings;
 use mdrop_core::inbox::Share;
@@ -20,9 +20,11 @@ pub fn get_settings(state: State<AppState>) -> Settings {
 pub fn save_settings(
     app: AppHandle,
     state: State<AppState>,
-    settings: Settings,
+    mut settings: Settings,
 ) -> Result<(), String> {
     let mut current = state.settings.lock().unwrap();
+    // The Settings page may have an old value for this.
+    settings.airdrop_on = current.airdrop_on;
     settings.validate_change(&current).map_err(|error| error.to_string())?;
     if settings.start_with_windows != current.start_with_windows {
         apply_autostart(&app, settings.start_with_windows)
@@ -73,8 +75,26 @@ fn apply_autostart(
 }
 
 #[tauri::command]
-pub fn get_radio_state() -> RadioState {
-    RadioState::NotInstalled
+pub fn get_radio_state(state: State<AppState>) -> RadioState {
+    state.airdrop.state()
+}
+
+/// Off the main thread, because Windows may take a moment to start Bluetooth.
+#[tauri::command]
+pub async fn set_airdrop(app: AppHandle, on: bool) -> RadioState {
+    switch_airdrop(&app, on)
+}
+
+/// Turns AirDrop on or off and remembers it for the next start.
+pub fn switch_airdrop(app: &AppHandle, on: bool) -> RadioState {
+    let result = airdrop::turn(app, on);
+    let state = app.state::<AppState>();
+    let mut settings = state.settings.lock().unwrap();
+    settings.airdrop_on = on;
+    if let Err(error) = settings.save(&state.settings_file) {
+        eprintln!("could not remember the AirDrop switch: {error}");
+    }
+    result
 }
 
 #[tauri::command]

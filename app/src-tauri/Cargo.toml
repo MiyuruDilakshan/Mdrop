@@ -8,9 +8,11 @@ license.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+mdrop-airdrop = { path = "../../crates/mdrop-airdrop" }
 mdrop-core = { path = "../../crates/mdrop-core" }
 dirs = "6"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
+windows = "0.61"

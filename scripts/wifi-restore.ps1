@@ -57,7 +57,10 @@ for ($i = 0; $i -lt 30 -and -not (Test-Restored); $i++) {
 }
 
 if ($RemoveCertificate) {
-    Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\TrustedPublisher |
+    Get-ChildItem Cert:\LocalMachine\My |
+        Where-Object Subject -eq 'CN=Mdrop driver (this PC only)' |
+        ForEach-Object { Remove-Item -Path "Cert:\LocalMachine\My\$($_.Thumbprint)" -DeleteKey }
+    Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\TrustedPublisher, Cert:\LocalMachine\CA |
         Where-Object Subject -eq 'CN=Mdrop driver (this PC only)' | Remove-Item
 }
 if (-not (Test-Restored)) {

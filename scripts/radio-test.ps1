@@ -26,6 +26,7 @@ function Write-Log($text) {
     Add-Content $log $line -Encoding utf8
 }
 Set-Content $log "Mdrop radio test $(Get-Date)" -Encoding utf8
+trap { Write-Log "Stopped before the card was taken: $_"; exit 1 }
 
 # 1. Everything needed to go back, kept where only administrators can change it.
 New-Item $data -ItemType Directory -Force | Out-Null
@@ -43,7 +44,21 @@ if (-not (Test-Path "$data\intel-driver\*.inf")) {
 Write-Log "Saved Intel's driver ($inf)."
 
 # Going back must work before there is anything to go back from.
-& "$data\wifi-restore.ps1" | ForEach-Object { Write-Log $_ }
+& "$data\wifi-restore.ps1" -RemoveCertificate | ForEach-Object { Write-Log $_ }
+
+# Runs the radio program as SYSTEM, which may lock memory for the card.
+function Invoke-Radio($arguments, $until) {
+    $run = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"`"$data\mdrop-radio.exe`" $arguments > `"$data\radio.log`" 2>&1`"" -WorkingDirectory $data
+    Register-ScheduledTask $job -Action $run -Principal $system -Settings $keepRunning -Force | Out-Null
+    Start-ScheduledTask $job
+    do { Start-Sleep 1 } while ((Get-ScheduledTask $job).State -eq 'Running' -and (Get-Date) -lt $until)
+    Stop-ScheduledTask $job -ErrorAction SilentlyContinue
+    $code = (Get-ScheduledTaskInfo $job).LastTaskResult
+    Unregister-ScheduledTask $job -Confirm:$false
+    Get-Content "$data\radio.log" -ErrorAction SilentlyContinue | ForEach-Object { Write-Log $_ }
+    if ($code -ne 0) { throw "The radio program ended with code $code." }
+}
+Invoke-Radio 'memory' (Get-Date).AddMinutes(1)
 
 # 2. The guard, before anything is changed.
 $restore = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$data\wifi-restore.ps1`" -RemoveCertificate"
@@ -58,15 +73,14 @@ try {
     $package = "$data\driver"
     Remove-Item $package -Recurse -Force -ErrorAction SilentlyContinue
     Copy-Item "$root\target\driver\package" $package -Recurse
-    Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\TrustedPublisher | Where-Object Subject -eq $subject | Remove-Item
     $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject $subject -CertStoreLocation Cert:\LocalMachine\My -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddYears(10)
-    $signature = Set-AuthenticodeSignature "$package\mdrop_card.cat" $certificate -HashAlgorithm SHA256
+    $signature = Set-AuthenticodeSignature -FilePath "$package\mdrop_card.cat" -Certificate $certificate -HashAlgorithm SHA256
     $public = "$data\mdrop-driver.cer"
-    Export-Certificate $certificate -FilePath $public | Out-Null
+    Export-Certificate -Cert $certificate -FilePath $public | Out-Null
     # Without the private key, nobody can sign anything else that this PC trusts.
     Remove-Item "Cert:\LocalMachine\My\$($certificate.Thumbprint)" -DeleteKey
-    Import-Certificate $public -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-    Import-Certificate $public -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+    Import-Certificate -FilePath $public -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+    Import-Certificate -FilePath $public -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
     if (-not $signature.SignerCertificate) { throw 'The driver could not be signed.' }
 
     # 4. Take the card.
@@ -82,15 +96,10 @@ public static extern bool UpdateDriverForPlugAndPlayDevicesW(System.IntPtr windo
     }
     Write-Log "Card taken. Restart needed: $restart"
 
-    # 5. Run the test as SYSTEM, which may lock memory for the card.
-    Remove-Item "$data\radio.log", "$data\awdl.pcap" -ErrorAction SilentlyContinue
-    $run = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"`"$data\mdrop-radio.exe`" $Arguments > `"$data\radio.log`" 2>&1`"" -WorkingDirectory $data
-    Register-ScheduledTask $job -Action $run -Principal $system -Settings $keepRunning -Force | Out-Null
+    # 5. Run the test.
+    Remove-Item "$data\awdl.pcap" -ErrorAction SilentlyContinue
     if ($Bluetooth) { $signal = Start-Process $Bluetooth "$($Minutes * 60)" -WindowStyle Hidden -PassThru }
-    Start-ScheduledTask $job
-    $end = (Get-Date).AddMinutes($Minutes).AddSeconds(-45)
-    do { Start-Sleep 1 } while ((Get-ScheduledTask $job).State -eq 'Running' -and (Get-Date) -lt $end)
-    Write-Log "Test ended with code $((Get-ScheduledTaskInfo $job).LastTaskResult)."
+    Invoke-Radio $Arguments (Get-Date).AddMinutes($Minutes).AddSeconds(-45)
 } catch {
     $failed = $_
     Write-Log "Stopped: $_"
@@ -98,7 +107,6 @@ public static extern bool UpdateDriverForPlugAndPlayDevicesW(System.IntPtr windo
     # 6. Give the card back, whatever happened.
     Stop-ScheduledTask $job -ErrorAction SilentlyContinue
     if ($signal) { Stop-Process -Id $signal.Id -ErrorAction SilentlyContinue }
-    Get-Content "$data\radio.log" -ErrorAction SilentlyContinue | Add-Content $log -Encoding utf8
     Copy-Item "$data\awdl.pcap" "$root\target" -ErrorAction SilentlyContinue
     Unregister-ScheduledTask $job -Confirm:$false -ErrorAction SilentlyContinue
     try {

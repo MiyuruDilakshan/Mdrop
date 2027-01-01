@@ -3,9 +3,10 @@
 use crate::AppState;
 use mdrop_core::radio::RadioState;
 use mdrop_core::settings::Settings;
+use mdrop_core::inbox::Share;
 use mdrop_core::share::{self, ShareItem};
 use std::path::PathBuf;
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
@@ -21,8 +22,8 @@ pub fn save_settings(
     state: State<AppState>,
     settings: Settings,
 ) -> Result<(), String> {
-    settings.validate().map_err(|error| error.to_string())?;
     let mut current = state.settings.lock().unwrap();
+    settings.validate_change(&current).map_err(|error| error.to_string())?;
     if settings.start_with_windows != current.start_with_windows {
         apply_autostart(&app, settings.start_with_windows)
             .map_err(|error| format!("Windows didn't accept this change. {error}"))?;
@@ -34,8 +35,29 @@ pub fn save_settings(
     Ok(())
 }
 
+/// Explains why the save folder can't be used right now, if it can't.
+#[tauri::command]
+pub async fn check_save_dir(state: State<'_, AppState>) -> Result<Option<String>, ()> {
+    let settings = state.settings.lock().unwrap().clone();
+    Ok(settings.check_save_dir().err().map(|error| error.to_string()))
+}
+
+/// Registers with Windows on the first run only. After that, Windows is the
+/// authority: the user may have turned Mdrop off in Task Manager.
+pub fn sync_autostart(app: &AppHandle, first_run: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let state = app.state::<AppState>();
+    let mut settings = state.settings.lock().unwrap();
+    if first_run {
+        apply_autostart(app, settings.start_with_windows)?;
+        settings.save(&state.settings_file)?;
+    } else if !cfg!(debug_assertions) {
+        settings.start_with_windows = app.autolaunch().is_enabled()?;
+    }
+    Ok(())
+}
+
 /// Development builds never register themselves with Windows.
-pub fn apply_autostart(
+fn apply_autostart(
     app: &AppHandle,
     wanted: bool,
 ) -> Result<(), tauri_plugin_autostart::Error> {
@@ -77,6 +99,6 @@ pub async fn summarize_paths(paths: Vec<PathBuf>) -> Vec<ShareItem> {
 }
 
 #[tauri::command]
-pub fn take_pending_share(state: State<AppState>) -> Vec<ShareItem> {
-    std::mem::take(&mut state.pending_share.lock().unwrap())
+pub fn take_pending_share(state: State<AppState>) -> Option<Share> {
+    state.inbox.take()
 }

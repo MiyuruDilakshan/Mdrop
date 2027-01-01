@@ -3,10 +3,11 @@
 mod commands;
 mod tray;
 
-use mdrop_core::args;
+use mdrop_core::inbox::ShareInbox;
 use mdrop_core::settings::Settings;
-use mdrop_core::share::{self, ShareItem};
+use mdrop_core::{args, share};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
@@ -14,25 +15,42 @@ struct AppState {
     settings_file: PathBuf,
     share_dir: PathBuf,
     settings: Mutex<Settings>,
-    /// Shares from Explorer that the page hasn't collected yet.
-    pending_share: Mutex<Vec<ShareItem>>,
+    inbox: ShareInbox,
+    /// Set when something asks for the window before it exists.
+    show_when_ready: AtomicBool,
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let data_dir = dirs::data_local_dir().expect("Windows has a local app data folder").join("Mdrop");
+    let settings_file = data_dir.join("settings.json");
+    let first_run = !settings_file.exists();
+    let pc_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into());
+    let downloads = dirs::download_dir().unwrap_or_else(|| data_dir.clone());
+    let settings = Settings::load(&settings_file, Settings::defaults(&pc_name, &downloads));
+    let hidden = args.iter().any(|arg| arg == args::HIDDEN);
+
     tauri::Builder::default()
-        // Must come first: a second start hands over its arguments and exits.
+        // Ready before anything else: another start can hand over a share while
+        // the window is still being created.
+        .manage(AppState {
+            settings_file,
+            share_dir: data_dir.join("share"),
+            settings: Mutex::new(settings),
+            inbox: ShareInbox::default(),
+            show_when_ready: AtomicBool::new(!hidden),
+        })
+        // Must be the first plugin: a second start hands over its arguments and exits.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             show_window(app);
             receive_share(app, &args);
         }))
-        .plugin(tauri_plugin_autostart::init(
-            Default::default(),
-            Some(vec![args::HIDDEN]),
-        ))
+        .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec![args::HIDDEN])))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
             commands::save_settings,
+            commands::check_save_dir,
             commands::get_radio_state,
             commands::pick_files,
             commands::pick_folder,
@@ -45,29 +63,16 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             let app = app.handle();
-            let data_dir = app.path().local_data_dir()?.join("Mdrop");
-            let settings_file = data_dir.join("settings.json");
-            let pc_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into());
-            let defaults = Settings::defaults(&pc_name, &app.path().download_dir()?);
-            let settings = Settings::load(&settings_file, defaults);
-            if let Err(error) = commands::apply_autostart(app, settings.start_with_windows) {
-                eprintln!("could not update start with Windows: {error}");
+            if let Err(error) = commands::sync_autostart(app, first_run) {
+                eprintln!("could not check start with Windows: {error}");
             }
-            app.manage(AppState {
-                settings_file,
-                share_dir: data_dir.join("share"),
-                settings: Mutex::new(settings),
-                pending_share: Mutex::default(),
-            });
             tray::create(app)?;
-
-            let args: Vec<String> = std::env::args().collect();
-            if !args.iter().any(|arg| arg == args::HIDDEN) {
+            receive_share(app, &args);
+            if app.state::<AppState>().show_when_ready.load(Ordering::SeqCst) {
                 show_window(app);
             }
-            receive_share(app, &args);
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -75,6 +80,7 @@ fn main() {
 }
 
 fn show_window(app: &AppHandle) {
+    app.state::<AppState>().show_when_ready.store(true, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -82,21 +88,25 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-/// Collects a selection sent by Explorer. Measuring big folders takes time, so
-/// this runs off the main thread.
+/// Collects a selection sent by Explorer. Names appear at once and folder sizes
+/// follow, off the main thread.
 fn receive_share(app: &AppHandle, args: &[String]) {
     let Some(list) = args::parse_share_arg(args) else {
         return;
     };
+    let id = app.state::<AppState>().inbox.begin();
     let app = app.clone();
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
-        match share::take_list(&state.share_dir, &list) {
-            Ok(paths) => {
-                *state.pending_share.lock().unwrap() = share::summarize(&paths);
-                let _ = app.emit("share-received", ());
+        let paths = match share::take_list(&state.share_dir, &list) {
+            Ok(paths) => paths,
+            Err(error) => return eprintln!("could not read the shared files: {error}"),
+        };
+        for describe in [share::outline, share::summarize] {
+            if !state.inbox.deliver(id, describe(&paths)) {
+                return;
             }
-            Err(error) => eprintln!("could not read the shared files: {error}"),
+            let _ = app.emit("share-received", ());
         }
     });
 }

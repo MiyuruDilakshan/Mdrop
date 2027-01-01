@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id);
 
 let settings;
 let items = [];
+let shareId = 0;
 
 // Pages
 
@@ -64,9 +65,10 @@ function formatSize(bytes) {
 
 function showItems() {
   const ready = items.filter((item) => !item.missing);
+  const measured = ready.every((item) => item.size !== null);
   const total = ready.reduce((sum, item) => sum + item.size, 0);
   $("outbox-title").textContent = items.length
-    ? `${ready.length} ${ready.length === 1 ? "item" : "items"} to send, ${formatSize(total)}`
+    ? `${ready.length} ${ready.length === 1 ? "item" : "items"} to send, ${measured ? formatSize(total) : "measuring size"}`
     : "Nothing selected to send";
   $("outbox-hint").hidden = items.length > 0;
   $("clear").hidden = items.length === 0;
@@ -79,7 +81,9 @@ function showItems() {
     name.title = item.path;
     const size = document.createElement("span");
     size.className = "size";
-    size.textContent = item.missing ? "Not found" : (item.is_dir ? "Folder, " : "") + formatSize(item.size);
+    if (item.missing) size.textContent = "Not found";
+    else if (item.size === null) size.textContent = "Folder, measuring";
+    else size.textContent = (item.is_dir ? "Folder, " : "") + formatSize(item.size);
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "plain";
@@ -102,20 +106,32 @@ function addItems(added) {
 }
 
 async function addPaths(getPaths) {
+  const before = shareId;
   try {
     const paths = await getPaths();
-    if (paths.length) addItems(await invoke("summarize_paths", { paths }));
+    if (!paths.length) return;
+    const added = await invoke("summarize_paths", { paths });
+    // A share that arrived meanwhile is a new selection; don't mix into it.
+    if (shareId === before) addItems(added);
   } catch (error) {
     $("outbox-error").textContent = `Couldn't add these files. ${error}`;
   }
 }
 
-// A share from Explorer replaces the selection: it is a new thing to send.
+// A share from Explorer replaces the selection: it is a new thing to send. The
+// same share comes again with its folder sizes, which must not undo removals.
 async function takeShare() {
-  const shared = await invoke("take_pending_share");
-  if (!shared.length) return;
+  const share = await invoke("take_pending_share");
+  if (!share) return;
+  if (share.id === shareId) {
+    const measured = new Map(share.items.map((item) => [item.path, item]));
+    items = items.map((item) => measured.get(item.path) ?? item);
+    showItems();
+    return;
+  }
+  shareId = share.id;
   items = [];
-  addItems(shared);
+  addItems(share.items);
   showPage("home");
   $("items").scrollTop = 0;
 }
@@ -184,6 +200,7 @@ async function start() {
   settings = await invoke("get_settings");
   showSettings();
   showItems();
+  $("save_dir-error").textContent = (await invoke("check_save_dir")) ?? "";
   showRadio(await invoke("get_radio_state"));
   // Listen first, so a share can't arrive between the check and the listener.
   await listeningForShares;
